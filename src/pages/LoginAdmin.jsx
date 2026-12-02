@@ -11,24 +11,23 @@ import {
   HelpCircle,
   Phone,
   Mail,
-  KeyRound,
 } from "lucide-react";
 import { school } from "../data/dummyData";
 import { useAuth } from "../context/AuthContext";
-import { useToast } from "../context/ToastContext";
 import Modal from "../components/ui/Modal";
-import { startOAuthLogin } from "../security/oidcProvider";
+import {
+  authenticateAndIssueAuthCode,
+  getPendingPKCETransaction,
+  startOAuthLogin,
+} from "../security/oidcProvider";
 import { checkLoginRateLimit } from "../security/rateLimit";
 
 const DEMO_ACCOUNTS = [
-  { label: "Admin TU", username: "admin", password: "admin123", desc: "Akses penuh" },
-  { label: "Operator", username: "operator", password: "operator123", desc: "Operasional & data" },
-  { label: "Guru", username: "guru", password: "guru123", desc: "Pantau & laporan" },
+  { label: "Guru", username: "guru", password: "guru123", desc: "Pantau & laporan (Wali Kelas XI-IPA)" },
 ];
 
 export default function LoginAdmin() {
-  const { isAuthenticated, login } = useAuth();
-  const { showToast } = useToast();
+  const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -36,7 +35,6 @@ export default function LoginAdmin() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [oidcLoading, setOidcLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [forgotOpen, setForgotOpen] = useState(false);
 
@@ -46,18 +44,6 @@ export default function LoginAdmin() {
 
   const fromPath = location.state?.from?.pathname || "/dashboard";
   const rateLimit = checkLoginRateLimit();
-
-  const handleOidcLogin = async () => {
-    setOidcLoading(true);
-    setErrorMsg("");
-    try {
-      const authorizeUrl = await startOAuthLogin(fromPath === "/login" ? "/dashboard" : fromPath);
-      navigate(authorizeUrl);
-    } catch (err) {
-      setErrorMsg(err.message || "Gagal memulai alur OAuth 2.0 / OIDC.");
-      setOidcLoading(false);
-    }
-  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -70,16 +56,29 @@ export default function LoginAdmin() {
 
     setSubmitting(true);
     try {
-      const res = await login({ identifier: identifier.trim(), password });
-      showToast({
-        type: "success",
-        title: "Berhasil Masuk",
-        message: `Selamat datang kembali, ${res.user.name}.`,
+      // Otomatis menjalankan alur OAuth 2.0 + OpenID Connect (PKCE S256)
+      await startOAuthLogin(fromPath === "/login" ? "/dashboard" : fromPath);
+      const tx = getPendingPKCETransaction();
+      if (!tx) {
+        throw new Error("Gagal menginisialisasi transaksi PKCE OAuth 2.0.");
+      }
+
+      const { code, state } = await authenticateAndIssueAuthCode({
+        identifier: identifier.trim(),
+        password,
+        clientId: tx.clientId,
+        redirectUri: tx.redirectUri,
+        scope: tx.scope,
+        state: tx.state,
+        nonce: tx.nonce,
+        codeChallenge: tx.codeChallenge,
+        codeChallengeMethod: tx.codeChallengeMethod,
       });
-      navigate(fromPath === "/login" ? "/dashboard" : fromPath, { replace: true });
+
+      const callbackParams = new URLSearchParams({ code, state });
+      navigate(`/oauth/callback?${callbackParams.toString()}`, { replace: true });
     } catch (err) {
       setErrorMsg(err.message || "Gagal masuk. Periksa kembali kredensial Anda.");
-    } finally {
       setSubmitting(false);
     }
   };
@@ -201,7 +200,7 @@ export default function LoginAdmin() {
               {submitting ? (
                 <>
                   <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-                  Memverifikasi...
+                  Memverifikasi SSO OIDC...
                 </>
               ) : (
                 <>
@@ -212,40 +211,27 @@ export default function LoginAdmin() {
             </button>
           </form>
 
-          <div className="my-4 flex items-center gap-3">
-            <div className="h-px flex-1 bg-slate-200" />
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-brand-dark/45">
-              atau
-            </span>
-            <div className="h-px flex-1 bg-slate-200" />
-          </div>
-
-          <button
-            type="button"
-            onClick={handleOidcLogin}
-            disabled={oidcLoading}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-brand-dark/20 bg-brand-surface px-4 py-2.5 text-sm font-semibold text-brand-dark transition-colors hover:border-brand hover:bg-brand-light/70 disabled:opacity-60"
-          >
-            <KeyRound size={16} className="text-brand" />
-            {oidcLoading ? "Menyiapkan PKCE..." : "Masuk dengan SSO OAuth 2.0 / OIDC (PKCE)"}
-          </button>
-
-          {/* Akun Demo Siap Klik */}
+          {/* Akun Demo Siap Klik (Khusus Guru) */}
           <div className="mt-6 border-t border-slate-100 pt-4">
             <p className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand-dark/55">
               <ShieldCheck size={14} className="text-brand" />
               Akun Demo Pengujian (Klik untuk mengisi)
             </p>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 gap-2">
               {DEMO_ACCOUNTS.map((acc) => (
                 <button
                   key={acc.username}
                   type="button"
                   onClick={() => applyDemo(acc)}
-                  className="rounded-xl border border-slate-200/80 bg-brand-surface/60 px-2.5 py-2 text-left transition-colors hover:border-brand/40 hover:bg-brand-light/60"
+                  className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-brand-surface/60 px-3 py-2.5 text-left transition-colors hover:border-brand/40 hover:bg-brand-light/60"
                 >
-                  <p className="text-xs font-bold text-brand-dark">{acc.label}</p>
-                  <p className="text-[11px] text-brand-dark/60">{acc.username}</p>
+                  <div>
+                    <p className="text-xs font-bold text-brand-dark">{acc.label}</p>
+                    <p className="text-[11px] text-brand-dark/60">{acc.desc}</p>
+                  </div>
+                  <span className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-brand">
+                    {acc.username}
+                  </span>
                 </button>
               ))}
             </div>

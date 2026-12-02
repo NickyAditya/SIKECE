@@ -132,6 +132,7 @@ export default function Navbar() {
     (item) => !item.roles || item.roles.includes(user?.role)
   );
   const canScan = can("scan:operate").allowed;
+  const canSecurity = can("security:view").allowed;
   const canSettings = can("settings:write").allowed;
 
   const isDataMasterActive =
@@ -240,10 +241,12 @@ export default function Navbar() {
             isGroupActive={isPresensiActive}
           />
 
-          <NavLink to="/security" className={navLinkClass}>
-            <ShieldCheck size={16} strokeWidth={2.25} />
-            <span>Keamanan</span>
-          </NavLink>
+          {canSecurity && (
+            <NavLink to="/security" className={navLinkClass}>
+              <ShieldCheck size={16} strokeWidth={2.25} />
+              <span>Keamanan</span>
+            </NavLink>
+          )}
 
           {canSettings && (
             <NavLink to="/pengaturan" className={navLinkClass}>
@@ -456,17 +459,19 @@ export default function Navbar() {
                 <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-white/45">
                   Sistem & Akun
                 </p>
-                <NavLink
-                  to="/security"
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
-                      isActive ? "bg-brand-light text-brand-dark" : "text-white/85 hover:bg-white/10"
-                    }`
-                  }
-                >
-                  <ShieldCheck size={17} />
-                  Security Center
-                </NavLink>
+                {canSecurity && (
+                  <NavLink
+                    to="/security"
+                    className={({ isActive }) =>
+                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
+                        isActive ? "bg-brand-light text-brand-dark" : "text-white/85 hover:bg-white/10"
+                      }`
+                    }
+                  >
+                    <ShieldCheck size={17} />
+                    Security Center
+                  </NavLink>
+                )}
                 {canSettings && (
                   <NavLink
                     to="/pengaturan"

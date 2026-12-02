@@ -47,8 +47,6 @@ export const ROLE_PERMISSIONS = {
     "attendance:read",
     "attendance:manual",
     "recap:read",
-    "security:view",
-    "audit:view",
   ],
   [ROLES.GURU]: [
     "dashboard:view",
@@ -56,7 +54,6 @@ export const ROLE_PERMISSIONS = {
     "attendance:read",
     "attendance:manual",
     "recap:read",
-    "security:view",
   ],
 };
 

@@ -119,7 +119,7 @@ export default function App() {
         <Route
           path="/security"
           element={
-            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
+            <ProtectedRoute allowedRoles={["Admin"]}>
               <SecurityCenter />
             </ProtectedRoute>
           }
