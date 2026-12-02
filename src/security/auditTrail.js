@@ -1,11 +1,13 @@
 /**
- * Tamper-Evident Audit Trail berbasis SHA-256 Hash Chaining.
- * Setiap entri audit mengikat hash dari entri sebelumnya (prevHash),
- * sehingga setiap upaya modifikasi atau penghapusan entri di localStorage
- * akan langsung terdeteksi oleh fungsi verifyAuditChain().
+ * Tamper-Evident Audit Trail berbasis SHA-256 Hash Chaining + Supabase Realtime Sync.
+ * - Setiap event dicatat dengan hash berantai lokal (prevHash -> hash) dan clientInfo.
+ * - Jika Supabase dikonfigurasi (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY), event otomatis
+ *   dikirim ke tabel PostgreSQL `public.audit_logs` agar Blue Team (Admin) dapat memantau
+ *   seluruh aktivitas Red Team secara real-time lintas perangkat.
  */
 
 import { initialAuditLogs } from "../data/dummyData";
+import { isSupabaseConfigured, supabase } from "../services/supabaseClient";
 import { getCurrentTimeWIB, getTodayISO } from "../utils/attendanceUtils";
 import { sha256Hex } from "./crypto";
 
@@ -21,6 +23,38 @@ function getStoredActor() {
   } catch {
     return null;
   }
+}
+
+function captureClientInfo() {
+  if (typeof window === "undefined") return {};
+  return {
+    path: window.location.pathname,
+    userAgent: navigator.userAgent?.slice(0, 140) || "",
+    language: navigator.language || "id",
+  };
+}
+
+function mapSupabaseRowToEntry(row) {
+  return {
+    id: row.id,
+    index: row.seq_index ?? 0,
+    timestamp: row.timestamp,
+    actorId: row.actor_id,
+    actorName: row.actor_name,
+    actorRole: row.actor_role,
+    actor: row.actor_name,
+    role: row.actor_role,
+    action: row.action,
+    resource: row.resource,
+    decision: row.decision,
+    severity: row.severity,
+    detail: row.detail,
+    clientInfo: row.client_info || {},
+    metadata: row.metadata || {},
+    prevHash: row.prev_hash,
+    hash: row.hash,
+    createdAt: row.created_at,
+  };
 }
 
 async function computeEntryHash(entry) {
@@ -41,7 +75,6 @@ async function computeEntryHash(entry) {
 }
 
 async function seedInitialChain() {
-  // Urutkan dari yang paling lama ke terbaru untuk rantai kronologis (index 0 -> N)
   const chronological = [...initialAuditLogs].reverse();
   const chain = [];
   let prevHash = GENESIS_HASH;
@@ -62,6 +95,7 @@ async function seedInitialChain() {
       decision: "ALLOW",
       severity: "INFO",
       detail: src.detail,
+      clientInfo: {},
       metadata: { seeded: true },
       prevHash,
     };
@@ -84,13 +118,13 @@ async function readChainChronological() {
       }
     }
   } catch {
-    // fallback ke seed ulang jika corrupt
+    // fallback ke seed ulang
   }
   return seedInitialChain();
 }
 
 /**
- * Menambahkan event baru ke dalam Audit Trail dengan Hash Chaining SHA-256.
+ * Menambahkan event baru ke dalam Audit Trail lokal (Hash Chaining) + Supabase Realtime PostgreSQL.
  */
 export async function appendAuditEvent({
   action,
@@ -108,17 +142,17 @@ export async function appendAuditEvent({
   const index = chain.length;
 
   const actorId = currentUser?.id || "anonymous";
-  const actorName = currentUser?.name || "Sistem / Anonim";
+  const actorName = currentUser?.name || "Sistem / Pentester Anonim";
   const actorRole = currentUser?.role || "Guest";
+  const clientInfo = captureClientInfo();
 
   const entryBase = {
-    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     index,
     timestamp: `${getTodayISO(0)} ${getCurrentTimeWIB()}`,
     actorId,
     actorName,
     actorRole,
-    // Kompatibilitas dengan tampilan UI yang memakai actor & role
     actor: actorName,
     role: actorRole,
     action,
@@ -126,6 +160,7 @@ export async function appendAuditEvent({
     decision,
     severity,
     detail,
+    clientInfo,
     metadata,
     prevHash,
   };
@@ -140,19 +175,81 @@ export async function appendAuditEvent({
     // ignore quota error
   }
 
+  if (isSupabaseConfigured()) {
+    try {
+      await supabase.from("audit_logs").insert({
+        id: finalEntry.id,
+        seq_index: finalEntry.index,
+        timestamp: finalEntry.timestamp,
+        actor_id: finalEntry.actorId,
+        actor_name: finalEntry.actorName,
+        actor_role: finalEntry.actorRole,
+        action: finalEntry.action,
+        resource: finalEntry.resource,
+        decision: finalEntry.decision,
+        severity: finalEntry.severity,
+        detail: finalEntry.detail,
+        client_info: finalEntry.clientInfo,
+        metadata: finalEntry.metadata,
+        prev_hash: finalEntry.prevHash,
+        hash: finalEntry.hash,
+      });
+    } catch {
+      // Tetap aman jika koneksi Supabase sementara gagal
+    }
+  }
+
   return finalEntry;
 }
 
 /**
- * Mengembalikan seluruh audit trail (urutan terbaru di atas untuk UI).
+ * Mengambil audit trail terpusat dari Supabase (jika aktif) atau fallback lokal.
  */
 export async function getAuditTrail() {
+  if (isSupabaseConfigured()) {
+    try {
+      const { data, error } = await supabase
+        .from("audit_logs")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data.map(mapSupabaseRowToEntry);
+      }
+    } catch {
+      // fallback ke localStorage
+    }
+  }
   const chain = await readChainChronological();
   return [...chain].reverse();
 }
 
 /**
- * Memverifikasi keutuhan seluruh rantai hash SHA-256 dari genesis hingga entri terbaru.
+ * Subscribe event INSERT secara real-time untuk dashboard Blue Team (Admin).
+ */
+export function subscribeAuditRealtime(onInsert) {
+  if (!isSupabaseConfigured()) return () => {};
+
+  const channel = supabase
+    .channel("sikece-blue-team-monitor")
+    .on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "audit_logs" },
+      (payload) => {
+        if (payload?.new && typeof onInsert === "function") {
+          onInsert(mapSupabaseRowToEntry(payload.new));
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
+}
+
+/**
+ * Memverifikasi keutuhan rantai hash SHA-256 lokal dari genesis hingga entri terbaru.
  */
 export async function verifyAuditChain() {
   const chain = await readChainChronological();
@@ -193,19 +290,20 @@ export async function verifyAuditChain() {
     total: chain.length,
     brokenAtIndex: null,
     latestHash: expectedPrevHash,
-    reason: `Seluruh ${chain.length} entri audit terverifikasi utuh dan bebas manipulasi.`,
+    reason: `Seluruh ${chain.length} entri audit lokal terverifikasi utuh dan bebas manipulasi.`,
   };
 }
 
 export async function exportAuditTrailJSON() {
-  const chain = await readChainChronological();
+  const entries = await getAuditTrail();
   const verification = await verifyAuditChain();
   return JSON.stringify(
     {
       exportedAt: new Date().toISOString(),
       system: "SIKECE MA Sirnamiskin",
+      source: isSupabaseConfigured() ? "supabase_postgresql" : "local_storage",
       integrity: verification,
-      entries: chain,
+      entries,
     },
     null,
     2

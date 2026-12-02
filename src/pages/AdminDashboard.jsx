@@ -11,6 +11,8 @@ import {
   ClipboardEdit,
   Camera,
   RefreshCw,
+  ShieldAlert,
+  Radio,
 } from "lucide-react";
 import Layout from "../components/Layout";
 import PageHeader from "../components/PageHeader";
@@ -21,14 +23,19 @@ import Modal from "../components/ui/Modal";
 import { CardSkeleton, TableSkeleton } from "../components/ui/Skeleton";
 import EmptyState from "../components/ui/EmptyState";
 import { attendanceApi, settingsApi } from "../services/api";
+import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
+import { getAuditTrail, subscribeAuditRealtime } from "../security/auditTrail";
+import { isSupabaseConfigured } from "../services/supabaseClient";
 import { formatDateShortIndo, getTodayISO, getCurrentTimeWIB } from "../utils/attendanceUtils";
 
 export default function AdminDashboard() {
+  const { user } = useAuth();
   const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState(null);
   const [health, setHealth] = useState(null);
+  const [securityLogs, setSecurityLogs] = useState([]);
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [manualStatus, setManualStatus] = useState("Izin");
   const [manualNote, setManualNote] = useState("");
@@ -57,6 +64,31 @@ export default function AdminDashboard() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (user?.role !== "Admin") return undefined;
+    let active = true;
+    getAuditTrail().then((logs) => {
+      if (active) setSecurityLogs(logs);
+    });
+    const unsubscribe = subscribeAuditRealtime((newEntry) => {
+      setSecurityLogs((prev) => {
+        if (prev.some((e) => e.id === newEntry.id)) return prev;
+        return [newEntry, ...prev].slice(0, 200);
+      });
+      if (newEntry.decision === "DENY" || newEntry.severity === "CRITICAL") {
+        showToast({
+          type: "warning",
+          title: `Alert Keamanan (${newEntry.severity})`,
+          message: `${newEntry.action}: ${newEntry.detail}`,
+        });
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [user?.role, showToast]);
 
   const openQuickManual = (student) => {
     setSelectedStudent(student);
@@ -280,8 +312,71 @@ export default function AdminDashboard() {
               </div>
             </div>
 
-            {/* Kolom Kanan: Status Sistem + Presensi Masuk Terbaru */}
+            {/* Kolom Kanan: Blue Team Monitor (Admin) + Status Sistem + Presensi Masuk Terbaru */}
             <div className="space-y-6">
+              {user?.role === "Admin" && (
+                <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert size={18} className="text-brand" />
+                      <h2 className="text-base font-bold text-brand-dark">
+                        Blue Team Live Monitor
+                      </h2>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                        isSupabaseConfigured()
+                          ? "bg-brand-light text-brand-dark"
+                          : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      <Radio
+                        size={11}
+                        className={isSupabaseConfigured() ? "animate-pulse text-brand" : ""}
+                      />
+                      {isSupabaseConfigured() ? "Supabase Live" : "Mode Lokal"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-xl bg-amber-50 p-3">
+                      <p className="font-semibold text-amber-800">Akses Ditolak (DENY)</p>
+                      <p className="mt-0.5 text-lg font-extrabold text-amber-900">
+                        {securityLogs.filter((l) => l.decision === "DENY").length}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-red-50 p-3">
+                      <p className="font-semibold text-red-700">Insiden CRITICAL</p>
+                      <p className="mt-0.5 text-lg font-extrabold text-red-800">
+                        {securityLogs.filter((l) => l.severity === "CRITICAL").length}
+                      </p>
+                    </div>
+                  </div>
+
+                  {securityLogs[0] && (
+                    <div className="mt-3 rounded-xl border border-slate-100 bg-brand-surface/60 p-3 text-xs">
+                      <p className="font-semibold text-brand-dark">
+                        Terbaru: {securityLogs[0].action}
+                      </p>
+                      <p className="mt-0.5 line-clamp-2 text-brand-dark/70">
+                        {securityLogs[0].detail}
+                      </p>
+                      <p className="mt-1 text-[10px] text-brand-dark/50">
+                        {securityLogs[0].timestamp} · {securityLogs[0].actorName || securityLogs[0].actor}
+                      </p>
+                    </div>
+                  )}
+
+                  <Link
+                    to="/security"
+                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-brand-dark px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand"
+                  >
+                    Buka Security Center
+                    <ArrowRight size={14} />
+                  </Link>
+                </div>
+              )}
+
               {/* Kartu Status Koneksi Sistem */}
               <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-sm">
                 <div className="mb-4 flex items-center justify-between">

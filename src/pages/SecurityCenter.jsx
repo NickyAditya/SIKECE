@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Users,
   ShieldCheck,
+  Radio,
 } from "lucide-react";
 import Layout from "../components/Layout";
 import PageHeader from "../components/PageHeader";
@@ -34,8 +35,10 @@ import { OIDC_CONFIG, startOAuthLogin } from "../security/oidcProvider";
 import {
   exportAuditTrailJSON,
   getAuditTrail,
+  subscribeAuditRealtime,
   verifyAuditChain,
 } from "../security/auditTrail";
+import { isSupabaseConfigured } from "../services/supabaseClient";
 import { useNavigate } from "react-router-dom";
 
 const TABS = [
@@ -144,10 +147,34 @@ export default function SecurityCenter() {
   };
 
   useEffect(() => {
-    if (activeTab === "crypto") {
-      loadAuditData();
-    }
-  }, [activeTab]);
+    loadAuditData();
+    const unsubscribe = subscribeAuditRealtime((newEntry) => {
+      setAuditEntries((prev) => {
+        if (prev.some((e) => e.id === newEntry.id)) return prev;
+        return [newEntry, ...prev].slice(0, 200);
+      });
+      if (newEntry.decision === "DENY" || newEntry.severity === "CRITICAL") {
+        showToast({
+          type: "warning",
+          title: `Deteksi Blue Team (${newEntry.severity})`,
+          message: `${newEntry.action}: ${newEntry.detail}`,
+        });
+      }
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [showToast]);
+
+  const supabaseLive = isSupabaseConfigured();
+  const denyCount = useMemo(
+    () => auditEntries.filter((e) => e.decision === "DENY").length,
+    [auditEntries]
+  );
+  const criticalCount = useMemo(
+    () => auditEntries.filter((e) => e.severity === "CRITICAL").length,
+    [auditEntries]
+  );
 
   const handleVerifyChain = async () => {
     setVerifyingChain(true);
@@ -192,6 +219,45 @@ export default function SecurityCenter() {
           { label: "Security Center" },
         ]}
       />
+
+      {/* Blue Team Realtime Status Banner */}
+      <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-brand-dark/60">Monitoring Realtime</span>
+            <Radio
+              size={15}
+              className={supabaseLive ? "animate-pulse text-brand" : "text-amber-600"}
+            />
+          </div>
+          <p className="mt-1 text-sm font-bold text-brand-dark">
+            {supabaseLive ? "Supabase Realtime Aktif" : "Mode Lokal Browser"}
+          </p>
+          <p className="mt-0.5 text-[11px] text-brand-dark/60">
+            {supabaseLive
+              ? "Menerima log serangan lintas perangkat secara live."
+              : "Isi VITE_SUPABASE_URL & KEY untuk live antar laptop."}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm">
+          <span className="text-xs font-semibold text-brand-dark/60">Total Log Tercatat</span>
+          <p className="mt-1 text-2xl font-extrabold text-brand-dark">{auditEntries.length}</p>
+          <p className="mt-0.5 text-[11px] text-brand-dark/60">Audit trail SHA-256</p>
+        </div>
+
+        <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 p-4 shadow-sm">
+          <span className="text-xs font-semibold text-amber-800">Akses Ditolak (DENY)</span>
+          <p className="mt-1 text-2xl font-extrabold text-amber-900">{denyCount}</p>
+          <p className="mt-0.5 text-[11px] text-amber-800/75">Percobaan RBAC / ABAC / Login gagal</p>
+        </div>
+
+        <div className="rounded-xl border border-red-200/80 bg-red-50/60 p-4 shadow-sm">
+          <span className="text-xs font-semibold text-red-700">Insiden CRITICAL</span>
+          <p className="mt-1 text-2xl font-extrabold text-red-800">{criticalCount}</p>
+          <p className="mt-0.5 text-[11px] text-red-700/80">Tampering JWT, CSRF OAuth, Brute Force</p>
+        </div>
+      </div>
 
       {/* Tab Switcher */}
       <div className="mb-6 flex flex-wrap gap-2">

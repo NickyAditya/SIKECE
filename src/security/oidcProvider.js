@@ -4,6 +4,7 @@
  */
 
 import { initialUsers } from "../data/dummyData";
+import { isSupabaseConfigured, supabase } from "../services/supabaseClient";
 import { resolveUserAttributes } from "./accessControl";
 import { appendAuditEvent } from "./auditTrail";
 import {
@@ -11,6 +12,7 @@ import {
   decodeJWTUnsafe,
   generatePKCE,
   generateRandomString,
+  hashPasswordPBKDF2,
   sha256Bytes,
   signJWT,
   SIM_JWT_SECRET,
@@ -38,6 +40,24 @@ export const OIDC_CONFIG = {
   userinfoEndpoint: "/oauth/userinfo (simulated)",
 };
 
+function mapDbUserRow(row) {
+  return {
+    id: row.id,
+    username: row.username,
+    nip: row.nip || "",
+    name: row.name,
+    role: row.role,
+    position: row.position || row.role,
+    department: row.department,
+    assignedClasses: Array.isArray(row.assigned_classes) ? row.assigned_classes : ["*"],
+    clearanceLevel: row.clearance_level ?? 1,
+    mfaEnabled: Boolean(row.mfa_enabled),
+    email: row.email || "",
+    active: row.active !== false,
+    passwordHash: row.password_hash,
+  };
+}
+
 function readUsers() {
   try {
     const raw = localStorage.getItem(USERS_STORAGE_KEY);
@@ -46,6 +66,20 @@ function readUsers() {
     // ignore parse error
   }
   return initialUsers;
+}
+
+async function readUsersAsync() {
+  if (isSupabaseConfigured()) {
+    try {
+      const { data, error } = await supabase.from("users").select("*");
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data.map(mapDbUserRow);
+      }
+    } catch {
+      // fallback ke localStorage
+    }
+  }
+  return readUsers();
 }
 
 function readAuthCodes() {
@@ -149,7 +183,7 @@ export async function authenticateAndIssueAuthCode({
     throw new Error("OAuth Error: Parameter PKCE (code_challenge S256), state, atau nonce wajib valid.");
   }
 
-  const users = readUsers();
+  const users = await readUsersAsync();
   const key = (identifier || "").trim().toLowerCase();
   const found = users.find(
     (u) =>
@@ -180,6 +214,26 @@ export async function authenticateAndIssueAuthCode({
 
   if (found.active === false) {
     throw new Error("Akun sedang dinonaktifkan oleh Admin TU.");
+  }
+
+  // Migrasi otomatis password plaintext menjadi PBKDF2-SHA256 di DB/localStorage saat login pertama
+  if (!String(found.passwordHash).startsWith("pbkdf2$")) {
+    const newHash = await hashPasswordPBKDF2(password);
+    if (isSupabaseConfigured()) {
+      try {
+        await supabase
+          .from("users")
+          .update({ password_hash: newHash, updated_at: new Date().toISOString() })
+          .eq("id", found.id);
+      } catch {
+        // ignore migration error
+      }
+    }
+    const localUsers = readUsers();
+    localStorage.setItem(
+      USERS_STORAGE_KEY,
+      JSON.stringify(localUsers.map((u) => (u.id === found.id ? { ...u, passwordHash: newHash } : u)))
+    );
   }
 
   resetLoginRateLimit();
@@ -271,7 +325,7 @@ export async function exchangeCodeForTokens({ code, state }) {
   writeAuthCodes(authCodes);
   sessionStorage.removeItem(PKCE_TX_KEY);
 
-  const users = readUsers();
+  const users = await readUsersAsync();
   const found = users.find((u) => u.id === record.userId);
   if (!found || found.active === false) {
     throw new Error("Pengguna tidak ditemukan atau tidak aktif.");
@@ -356,7 +410,7 @@ export async function getUserInfoFromToken(accessToken) {
   if (isTokenRevoked(verified.payload.jti)) {
     throw new Error("Token telah dicabut (revoked).");
   }
-  const users = readUsers();
+  const users = await readUsersAsync();
   const user = users.find((u) => u.id === verified.payload.sub);
   if (!user) throw new Error("Subjek OIDC tidak ditemukan.");
   const { passwordHash, ...safeUser } = user;
@@ -377,6 +431,17 @@ export async function revokeTokenSession(accessToken, user = null) {
     const list = readRevokedJtis();
     if (!list.includes(jti)) {
       localStorage.setItem(REVOKED_JTI_KEY, JSON.stringify([jti, ...list].slice(0, 100)));
+    }
+    if (isSupabaseConfigured()) {
+      try {
+        await supabase.from("revoked_tokens").upsert({
+          jti,
+          revoked_by: user?.id || "anonymous",
+          reason: "user_logout",
+        });
+      } catch {
+        // ignore network error
+      }
     }
   }
   await appendAuditEvent({

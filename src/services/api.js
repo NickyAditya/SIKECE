@@ -34,6 +34,7 @@ import {
   recordLoginFailure,
   resetLoginRateLimit,
 } from "../security/rateLimit";
+import { isSupabaseConfigured, supabase } from "./supabaseClient";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const STORAGE_PREFIX = "sikece_admin_v1_";
@@ -121,6 +122,28 @@ async function decryptStudentPII(student) {
 }
 
 async function readDecryptedStudents() {
+  if (isSupabaseConfigured()) {
+    try {
+      const { data, error } = await supabase.from("students").select("*").order("nis");
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const mapped = data.map((row) => ({
+          nis: row.nis,
+          name: row.name,
+          gender: row.gender,
+          className: row.class_name,
+          active: row.active !== false,
+          faceStatus: row.face_status || "unregistered",
+          faceSamples: { front: null, left: null, right: null },
+          faceUpdatedAt: row.face_updated_at || null,
+          parentPhone: row.parent_phone || "",
+        }));
+        const decrypted = await Promise.all(mapped.map(decryptStudentPII));
+        return decrypted;
+      }
+    } catch {
+      // fallback ke localStorage
+    }
+  }
   const rawList = readStore("students", initialStudents);
   return Promise.all(rawList.map(decryptStudentPII));
 }
@@ -128,6 +151,34 @@ async function readDecryptedStudents() {
 async function writeEncryptedStudents(students) {
   const encryptedList = await Promise.all(students.map(encryptStudentPII));
   writeStore("students", encryptedList);
+}
+
+async function readUsersFromStoreOrDb() {
+  if (isSupabaseConfigured()) {
+    try {
+      const { data, error } = await supabase.from("users").select("*");
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data.map((row) => ({
+          id: row.id,
+          username: row.username,
+          nip: row.nip || "",
+          name: row.name,
+          role: row.role,
+          position: row.position || row.role,
+          department: row.department,
+          assignedClasses: Array.isArray(row.assigned_classes) ? row.assigned_classes : ["*"],
+          clearanceLevel: row.clearance_level ?? 1,
+          mfaEnabled: Boolean(row.mfa_enabled),
+          email: row.email || "",
+          active: row.active !== false,
+          passwordHash: row.password_hash,
+        }));
+      }
+    } catch {
+      // fallback ke localStorage
+    }
+  }
+  return readStore("users", initialUsers);
 }
 
 async function readDecryptedSettings() {
@@ -357,7 +408,7 @@ export const authApi = {
           throw new Error(verified.reason || "Sesi token tidak valid.");
         }
 
-        const users = readStore("users", initialUsers);
+        const users = await readUsersFromStoreOrDb();
         const latest = users.find((u) => u.id === verified.payload.sub);
         if (!latest || !latest.active) {
           clearStoredSession();
@@ -421,7 +472,7 @@ export const authApi = {
       async () => {
         const current = getStoredUser();
         if (!current) throw new Error("Sesi login tidak ditemukan.");
-        const users = readStore("users", initialUsers);
+        const users = await readUsersFromStoreOrDb();
         const target = users.find((u) => u.id === current.id);
         if (!target) throw new Error("Akun tidak ditemukan.");
         if (!(await verifyPasswordPBKDF2(currentPassword, target.passwordHash))) {
@@ -432,6 +483,12 @@ export const authApi = {
           u.id === current.id ? { ...u, passwordHash: newHash } : u
         );
         writeStore("users", updatedUsers);
+        if (isSupabaseConfigured()) {
+          await supabase
+            .from("users")
+            .update({ password_hash: newHash, updated_at: new Date().toISOString() })
+            .eq("id", current.id);
+        }
         await appendAudit(
           "Ubah Kata Sandi (PBKDF2)",
           `${target.name} berhasil mengubah kata sandi akun (PBKDF2-HMAC-SHA256).`,
@@ -841,6 +898,19 @@ export const studentsApi = {
           parentPhone: (payload.parentPhone || "").trim(),
         };
         await writeEncryptedStudents([newStudent, ...students]);
+        if (isSupabaseConfigured()) {
+          const encPhone = await encryptAESGCM(newStudent.parentPhone || "");
+          await supabase.from("students").upsert({
+            nis: newStudent.nis,
+            name: newStudent.name,
+            gender: newStudent.gender,
+            class_name: newStudent.className,
+            active: newStudent.active,
+            face_status: newStudent.faceStatus,
+            face_updated_at: newStudent.faceUpdatedAt,
+            parent_phone: encPhone,
+          });
+        }
         await appendAudit(
           "Tambah Data Murid",
           `Menambahkan murid baru ${newStudent.name} (${newStudent.nis}) ke kelas ${newStudent.className}.`,
@@ -880,6 +950,19 @@ export const studentsApi = {
         const next = [...students];
         next[idx] = updated;
         await writeEncryptedStudents(next);
+        if (isSupabaseConfigured()) {
+          const encPhone = await encryptAESGCM(updated.parentPhone || "");
+          await supabase
+            .from("students")
+            .update({
+              name: updated.name,
+              gender: updated.gender,
+              class_name: updated.className,
+              active: updated.active,
+              parent_phone: encPhone,
+            })
+            .eq("nis", nis);
+        }
 
         const records = readStore("attendance", buildInitialAttendanceRecords);
         const syncedRecords = records.map((r) =>
@@ -911,6 +994,9 @@ export const studentsApi = {
         });
 
         await writeEncryptedStudents(students.filter((s) => s.nis !== nis));
+        if (isSupabaseConfigured()) {
+          await supabase.from("students").delete().eq("nis", nis);
+        }
         await appendAudit(
           "Hapus Data Murid",
           `Menghapus data murid ${target.name} (${target.nis}) dari kelas ${target.className}.`,
@@ -952,6 +1038,19 @@ export const studentsApi = {
         const next = [...students];
         next[idx] = updated;
         await writeEncryptedStudents(next);
+        if (isSupabaseConfigured()) {
+          const encPhone = await encryptAESGCM(updated.parentPhone || "");
+          await supabase
+            .from("students")
+            .update({
+              name: updated.name,
+              gender: updated.gender,
+              class_name: updated.className,
+              active: updated.active,
+              parent_phone: encPhone,
+            })
+            .eq("nis", nis);
+        }
 
         const poseCount = [mergedSamples.front, mergedSamples.left, mergedSamples.right].filter(
           Boolean
@@ -1229,8 +1328,9 @@ export const settingsApi = {
   },
 
   async getUsers() {
-    return requestWithFallback("/users", { method: "GET" }, () => {
-      return readStore("users", initialUsers).map(({ passwordHash, ...rest }) => ({
+    return requestWithFallback("/users", { method: "GET" }, async () => {
+      const users = await readUsersFromStoreOrDb();
+      return users.map(({ passwordHash, ...rest }) => ({
         ...rest,
         ...resolveUserAttributes(rest),
       }));
@@ -1245,7 +1345,7 @@ export const settingsApi = {
         const currentUser = getStoredUser();
         await enforceAccessOrThrow(currentUser, "users:manage");
 
-        const users = readStore("users", initialUsers);
+        const users = await readUsersFromStoreOrDb();
         const username = (payload.username || "").trim().toLowerCase();
         if (!username || !payload.name?.trim()) {
           throw new Error("Username dan nama lengkap wajib diisi.");
@@ -1272,6 +1372,23 @@ export const settingsApi = {
           passwordHash: hashedPassword,
         };
         writeStore("users", [...users, created]);
+        if (isSupabaseConfigured()) {
+          await supabase.from("users").insert({
+            id: created.id,
+            username: created.username,
+            nip: created.nip,
+            name: created.name,
+            role: created.role,
+            position: created.position,
+            department: created.department,
+            assigned_classes: created.assignedClasses,
+            clearance_level: created.clearanceLevel,
+            mfa_enabled: created.mfaEnabled,
+            email: created.email,
+            active: created.active,
+            password_hash: created.passwordHash,
+          });
+        }
         await appendAudit(
           "Tambah Akun Pengguna",
           `Membuat akun ${created.name} (${created.role}) dengan password hash PBKDF2.`,
@@ -1291,7 +1408,7 @@ export const settingsApi = {
         const currentUser = getStoredUser();
         await enforceAccessOrThrow(currentUser, "users:manage");
 
-        const users = readStore("users", initialUsers);
+        const users = await readUsersFromStoreOrDb();
         const idx = users.findIndex((u) => u.id === id);
         if (idx === -1) throw new Error("Akun pengguna tidak ditemukan.");
         const nextPasswordHash = payload.password
@@ -1310,9 +1427,26 @@ export const settingsApi = {
         const next = [...users];
         next[idx] = updated;
         writeStore("users", next);
+        if (isSupabaseConfigured()) {
+          await supabase
+            .from("users")
+            .update({
+              name: updated.name,
+              nip: updated.nip,
+              role: updated.role,
+              position: updated.position,
+              email: updated.email,
+              active: updated.active,
+              ...(nextPasswordHash ? { password_hash: nextPasswordHash } : {}),
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", id);
+        }
         await appendAudit(
           "Pembaruan Akun Pengguna",
-          `Memperbarui akun ${updated.name} (Status: ${updated.active ? "Aktif" : "Nonaktif"}).`,
+          `Memperbarui akun ${updated.name} (Status: ${updated.active ? "Aktif" : "Nonaktif"}${
+            nextPasswordHash ? ", password diperbarui" : ""
+          }).`,
           { resource: "settings:users" }
         );
         const { passwordHash, ...safeUser } = updated;
