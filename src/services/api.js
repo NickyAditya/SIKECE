@@ -484,10 +484,14 @@ export const authApi = {
         );
         writeStore("users", updatedUsers);
         if (isSupabaseConfigured()) {
-          await supabase
+          const { error: dbErr } = await supabase
             .from("users")
             .update({ password_hash: newHash, updated_at: new Date().toISOString() })
             .eq("id", current.id);
+          if (dbErr) {
+            console.error("[Supabase users sync error]", dbErr);
+            throw new Error(`Gagal sinkron ke Supabase: ${dbErr.message}`);
+          }
         }
         await appendAudit(
           "Ubah Kata Sandi (PBKDF2)",
@@ -1373,7 +1377,7 @@ export const settingsApi = {
         };
         writeStore("users", [...users, created]);
         if (isSupabaseConfigured()) {
-          await supabase.from("users").insert({
+          const { error: dbErr } = await supabase.from("users").insert({
             id: created.id,
             username: created.username,
             nip: created.nip,
@@ -1388,6 +1392,10 @@ export const settingsApi = {
             active: created.active,
             password_hash: created.passwordHash,
           });
+          if (dbErr) {
+            console.error("[Supabase users sync error]", dbErr);
+            throw new Error(`Gagal sinkron ke Supabase: ${dbErr.message}`);
+          }
         }
         await appendAudit(
           "Tambah Akun Pengguna",
@@ -1428,7 +1436,7 @@ export const settingsApi = {
         next[idx] = updated;
         writeStore("users", next);
         if (isSupabaseConfigured()) {
-          await supabase
+          const { error: dbErr } = await supabase
             .from("users")
             .update({
               name: updated.name,
@@ -1441,6 +1449,10 @@ export const settingsApi = {
               updated_at: new Date().toISOString(),
             })
             .eq("id", id);
+          if (dbErr) {
+            console.error("[Supabase users sync error]", dbErr);
+            throw new Error(`Gagal sinkron ke Supabase: ${dbErr.message}`);
+          }
         }
         await appendAudit(
           "Pembaruan Akun Pengguna",

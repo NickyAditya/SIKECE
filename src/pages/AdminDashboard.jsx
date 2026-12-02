@@ -26,7 +26,7 @@ import { attendanceApi, settingsApi } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { getAuditTrail, subscribeAuditRealtime } from "../security/auditTrail";
-import { isSupabaseConfigured } from "../services/supabaseClient";
+import { isSupabaseConfigured, testSupabaseConnection } from "../services/supabaseClient";
 import { formatDateShortIndo, getTodayISO, getCurrentTimeWIB } from "../utils/attendanceUtils";
 
 export default function AdminDashboard() {
@@ -36,6 +36,7 @@ export default function AdminDashboard() {
   const [overview, setOverview] = useState(null);
   const [health, setHealth] = useState(null);
   const [securityLogs, setSecurityLogs] = useState([]);
+  const [supabaseStatus, setSupabaseStatus] = useState({ ok: false, checked: false, error: null });
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [manualStatus, setManualStatus] = useState("Izin");
   const [manualNote, setManualNote] = useState("");
@@ -68,6 +69,9 @@ export default function AdminDashboard() {
   useEffect(() => {
     if (user?.role !== "Admin") return undefined;
     let active = true;
+    testSupabaseConnection().then((res) => {
+      if (active) setSupabaseStatus({ ...res, checked: true });
+    });
     getAuditTrail().then((logs) => {
       if (active) setSecurityLogs(logs);
     });
@@ -325,18 +329,30 @@ export default function AdminDashboard() {
                     </div>
                     <span
                       className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                        isSupabaseConfigured()
+                        supabaseStatus.ok
                           ? "bg-brand-light text-brand-dark"
+                          : isSupabaseConfigured() && supabaseStatus.checked
+                          ? "bg-red-100 text-red-700"
                           : "bg-amber-100 text-amber-800"
                       }`}
                     >
                       <Radio
                         size={11}
-                        className={isSupabaseConfigured() ? "animate-pulse text-brand" : ""}
+                        className={supabaseStatus.ok ? "animate-pulse text-brand" : ""}
                       />
-                      {isSupabaseConfigured() ? "Supabase Live" : "Mode Lokal"}
+                      {supabaseStatus.ok
+                        ? "Supabase Live"
+                        : isSupabaseConfigured() && supabaseStatus.checked
+                        ? "Supabase Error"
+                        : "Mode Lokal"}
                     </span>
                   </div>
+
+                  {isSupabaseConfigured() && supabaseStatus.checked && !supabaseStatus.ok && (
+                    <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-medium text-red-700">
+                      Koneksi Supabase gagal: {supabaseStatus.error}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-2.5 text-xs">
                     <div className="rounded-xl bg-amber-50 p-3">

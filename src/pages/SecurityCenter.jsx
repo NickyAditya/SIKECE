@@ -38,7 +38,7 @@ import {
   subscribeAuditRealtime,
   verifyAuditChain,
 } from "../security/auditTrail";
-import { isSupabaseConfigured } from "../services/supabaseClient";
+import { isSupabaseConfigured, testSupabaseConnection } from "../services/supabaseClient";
 import { useNavigate } from "react-router-dom";
 
 const TABS = [
@@ -78,6 +78,7 @@ export default function SecurityCenter() {
   const [auditEntries, setAuditEntries] = useState([]);
   const [chainStatus, setChainStatus] = useState(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
+  const [supabaseStatus, setSupabaseStatus] = useState({ ok: false, checked: false, error: null });
 
   const simSubject = useMemo(() => {
     const base = {
@@ -147,6 +148,10 @@ export default function SecurityCenter() {
   };
 
   useEffect(() => {
+    let active = true;
+    testSupabaseConnection().then((res) => {
+      if (active) setSupabaseStatus({ ...res, checked: true });
+    });
     loadAuditData();
     const unsubscribe = subscribeAuditRealtime((newEntry) => {
       setAuditEntries((prev) => {
@@ -162,11 +167,13 @@ export default function SecurityCenter() {
       }
     });
     return () => {
+      active = false;
       unsubscribe();
     };
   }, [showToast]);
 
-  const supabaseLive = isSupabaseConfigured();
+  const supabaseConfigured = isSupabaseConfigured();
+  const supabaseLive = supabaseStatus.ok;
   const denyCount = useMemo(
     () => auditEntries.filter((e) => e.decision === "DENY").length,
     [auditEntries]
@@ -227,15 +234,27 @@ export default function SecurityCenter() {
             <span className="text-xs font-semibold text-brand-dark/60">Monitoring Realtime</span>
             <Radio
               size={15}
-              className={supabaseLive ? "animate-pulse text-brand" : "text-amber-600"}
+              className={
+                supabaseLive
+                  ? "animate-pulse text-brand"
+                  : supabaseConfigured && supabaseStatus.checked
+                  ? "text-red-600"
+                  : "text-amber-600"
+              }
             />
           </div>
           <p className="mt-1 text-sm font-bold text-brand-dark">
-            {supabaseLive ? "Supabase Realtime Aktif" : "Mode Lokal Browser"}
+            {supabaseLive
+              ? "Supabase Realtime Aktif"
+              : supabaseConfigured && supabaseStatus.checked
+              ? "Supabase Error"
+              : "Mode Lokal Browser"}
           </p>
           <p className="mt-0.5 text-[11px] text-brand-dark/60">
             {supabaseLive
               ? "Menerima log serangan lintas perangkat secara live."
+              : supabaseConfigured && supabaseStatus.checked
+              ? supabaseStatus.error
               : "Isi VITE_SUPABASE_URL & KEY untuk live antar laptop."}
           </p>
         </div>
