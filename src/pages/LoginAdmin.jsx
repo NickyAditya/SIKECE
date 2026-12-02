@@ -11,11 +11,14 @@ import {
   HelpCircle,
   Phone,
   Mail,
+  KeyRound,
 } from "lucide-react";
 import { school } from "../data/dummyData";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import Modal from "../components/ui/Modal";
+import { startOAuthLogin } from "../security/oidcProvider";
+import { checkLoginRateLimit } from "../security/rateLimit";
 
 const DEMO_ACCOUNTS = [
   { label: "Admin TU", username: "admin", password: "admin123", desc: "Akses penuh" },
@@ -33,6 +36,7 @@ export default function LoginAdmin() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [oidcLoading, setOidcLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [forgotOpen, setForgotOpen] = useState(false);
 
@@ -41,6 +45,19 @@ export default function LoginAdmin() {
   }
 
   const fromPath = location.state?.from?.pathname || "/dashboard";
+  const rateLimit = checkLoginRateLimit();
+
+  const handleOidcLogin = async () => {
+    setOidcLoading(true);
+    setErrorMsg("");
+    try {
+      const authorizeUrl = await startOAuthLogin(fromPath === "/login" ? "/dashboard" : fromPath);
+      navigate(authorizeUrl);
+    } catch (err) {
+      setErrorMsg(err.message || "Gagal memulai alur OAuth 2.0 / OIDC.");
+      setOidcLoading(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -101,12 +118,12 @@ export default function LoginAdmin() {
             </p>
           </div>
 
-          {errorMsg && (
+          {(errorMsg || rateLimit.blocked) && (
             <div
               role="alert"
               className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
             >
-              {errorMsg}
+              {errorMsg || rateLimit.message}
             </div>
           )}
 
@@ -178,7 +195,7 @@ export default function LoginAdmin() {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || rateLimit.blocked}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? (
@@ -194,6 +211,24 @@ export default function LoginAdmin() {
               )}
             </button>
           </form>
+
+          <div className="my-4 flex items-center gap-3">
+            <div className="h-px flex-1 bg-slate-200" />
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-brand-dark/45">
+              atau
+            </span>
+            <div className="h-px flex-1 bg-slate-200" />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleOidcLogin}
+            disabled={oidcLoading}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-brand-dark/20 bg-brand-surface px-4 py-2.5 text-sm font-semibold text-brand-dark transition-colors hover:border-brand hover:bg-brand-light/70 disabled:opacity-60"
+          >
+            <KeyRound size={16} className="text-brand" />
+            {oidcLoading ? "Menyiapkan PKCE..." : "Masuk dengan SSO OAuth 2.0 / OIDC (PKCE)"}
+          </button>
 
           {/* Akun Demo Siap Klik */}
           <div className="mt-6 border-t border-slate-100 pt-4">

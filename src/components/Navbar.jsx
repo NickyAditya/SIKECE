@@ -18,15 +18,16 @@ import {
   UserCircle,
   HelpCircle,
   LogOut,
+  ShieldCheck,
 } from "lucide-react";
 import { school } from "../data/dummyData";
 import { useAuth } from "../context/AuthContext";
 import { getInitials } from "../utils/attendanceUtils";
 
 const DATA_MASTER_ITEMS = [
-  { to: "/daftar-murid", label: "Daftar Murid", desc: "Biodata & dataset wajah", icon: Users },
-  { to: "/kelas", label: "Data Kelas", desc: "Rombel & wali kelas", icon: BookOpen },
-  { to: "/daftar-murid/import", label: "Import Massal", desc: "Unggah siswa via CSV", icon: Upload },
+  { to: "/daftar-murid", label: "Daftar Murid", desc: "Biodata & dataset wajah", icon: Users, roles: ["Admin", "Operator TU", "Guru"] },
+  { to: "/kelas", label: "Data Kelas", desc: "Rombel & wali kelas", icon: BookOpen, roles: ["Admin", "Operator TU"] },
+  { to: "/daftar-murid/import", label: "Import Massal", desc: "Unggah siswa via CSV", icon: Upload, roles: ["Admin", "Operator TU"] },
 ];
 
 const PRESENSI_ITEMS = [
@@ -120,12 +121,18 @@ function DesktopDropdown({ label, icon: Icon, items, isGroupActive }) {
 }
 
 export default function Navbar() {
-  const { user, logout } = useAuth();
+  const { user, logout, can } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const profileRef = useRef(null);
+
+  const visibleDataMaster = DATA_MASTER_ITEMS.filter(
+    (item) => !item.roles || item.roles.includes(user?.role)
+  );
+  const canScan = can("scan:operate").allowed;
+  const canSettings = can("settings:write").allowed;
 
   const isDataMasterActive =
     location.pathname.startsWith("/daftar-murid") ||
@@ -202,25 +209,27 @@ export default function Navbar() {
           </div>
         </Link>
 
-        {/* 5 Menu Utama Desktop */}
+        {/* Menu Utama Desktop (RBAC-filtered) */}
         <nav aria-label="Navigasi utama" className="hidden items-center gap-1 lg:flex">
           <NavLink to="/dashboard" className={navLinkClass}>
             <LayoutDashboard size={16} strokeWidth={2.25} />
             <span>Dashboard</span>
           </NavLink>
 
-          <NavLink
-            to="/scan"
-            className={() => navLinkClass({ isActive: isScanActive })}
-          >
-            <ScanFace size={16} strokeWidth={2.25} />
-            <span>Scan Presensi</span>
-          </NavLink>
+          {canScan && (
+            <NavLink
+              to="/scan"
+              className={() => navLinkClass({ isActive: isScanActive })}
+            >
+              <ScanFace size={16} strokeWidth={2.25} />
+              <span>Scan Presensi</span>
+            </NavLink>
+          )}
 
           <DesktopDropdown
             label="Data Master"
             icon={Database}
-            items={DATA_MASTER_ITEMS}
+            items={visibleDataMaster}
             isGroupActive={isDataMasterActive}
           />
 
@@ -231,10 +240,17 @@ export default function Navbar() {
             isGroupActive={isPresensiActive}
           />
 
-          <NavLink to="/pengaturan" className={navLinkClass}>
-            <Settings size={16} strokeWidth={2.25} />
-            <span>Pengaturan</span>
+          <NavLink to="/security" className={navLinkClass}>
+            <ShieldCheck size={16} strokeWidth={2.25} />
+            <span>Keamanan</span>
           </NavLink>
+
+          {canSettings && (
+            <NavLink to="/pengaturan" className={navLinkClass}>
+              <Settings size={16} strokeWidth={2.25} />
+              <span>Pengaturan</span>
+            </NavLink>
+          )}
         </nav>
 
         {/* Profil Dropdown & Mobile Hamburger */}
@@ -374,24 +390,26 @@ export default function Navbar() {
                   <LayoutDashboard size={17} />
                   Dashboard
                 </NavLink>
-                <NavLink
-                  to="/scan"
-                  className={() =>
-                    `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
-                      isScanActive ? "bg-brand-light text-brand-dark" : "text-white/85 hover:bg-white/10"
-                    }`
-                  }
-                >
-                  <ScanFace size={17} />
-                  Scan Presensi
-                </NavLink>
+                {canScan && (
+                  <NavLink
+                    to="/scan"
+                    className={() =>
+                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
+                        isScanActive ? "bg-brand-light text-brand-dark" : "text-white/85 hover:bg-white/10"
+                      }`
+                    }
+                  >
+                    <ScanFace size={17} />
+                    Scan Presensi
+                  </NavLink>
+                )}
               </div>
 
               <div className="space-y-1">
                 <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-white/45">
                   Data Master
                 </p>
-                {DATA_MASTER_ITEMS.map((item) => {
+                {visibleDataMaster.map((item) => {
                   const Icon = item.icon;
                   return (
                     <NavLink
@@ -439,16 +457,29 @@ export default function Navbar() {
                   Sistem & Akun
                 </p>
                 <NavLink
-                  to="/pengaturan"
+                  to="/security"
                   className={({ isActive }) =>
                     `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
                       isActive ? "bg-brand-light text-brand-dark" : "text-white/85 hover:bg-white/10"
                     }`
                   }
                 >
-                  <Settings size={17} />
-                  Pengaturan Sistem
+                  <ShieldCheck size={17} />
+                  Security Center
                 </NavLink>
+                {canSettings && (
+                  <NavLink
+                    to="/pengaturan"
+                    className={({ isActive }) =>
+                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
+                        isActive ? "bg-brand-light text-brand-dark" : "text-white/85 hover:bg-white/10"
+                      }`
+                    }
+                  >
+                    <Settings size={17} />
+                    Pengaturan Sistem
+                  </NavLink>
+                )}
                 <NavLink
                   to="/profil"
                   className={({ isActive }) =>

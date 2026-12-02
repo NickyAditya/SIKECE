@@ -4,7 +4,6 @@ import {
   initialSettings,
   initialHolidays,
   initialUsers,
-  initialAuditLogs,
   buildInitialAttendanceRecords,
 } from "../data/dummyData";
 import {
@@ -13,10 +12,34 @@ import {
   computeAttendanceStatus,
   getAttendanceSummary,
 } from "../utils/attendanceUtils";
+import {
+  decryptAESGCM,
+  encryptAESGCM,
+  generateRandomString,
+  hashPasswordPBKDF2,
+  signJWT,
+  SIM_JWT_SECRET,
+  verifyJWT,
+  verifyPasswordPBKDF2,
+} from "../security/crypto";
+import { appendAuditEvent, getAuditTrail } from "../security/auditTrail";
+import {
+  enforceAccessOrThrow,
+  filterByAbacScope,
+  resolveUserAttributes,
+} from "../security/accessControl";
+import { isTokenRevoked, OIDC_CONFIG } from "../security/oidcProvider";
+import {
+  checkLoginRateLimit,
+  recordLoginFailure,
+  resetLoginRateLimit,
+} from "../security/rateLimit";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const STORAGE_PREFIX = "sikece_admin_v1_";
 const TOKEN_KEY = `${STORAGE_PREFIX}token`;
+const ID_TOKEN_KEY = `${STORAGE_PREFIX}id_token`;
+const AUTH_METHOD_KEY = `${STORAGE_PREFIX}auth_method`;
 const USER_KEY = `${STORAGE_PREFIX}current_user`;
 
 let unauthorizedHandler = null;
@@ -29,13 +52,25 @@ export function getStoredToken() {
   return localStorage.getItem(TOKEN_KEY);
 }
 
-export function setStoredSession(token, user) {
+export function getStoredIdToken() {
+  return localStorage.getItem(ID_TOKEN_KEY);
+}
+
+export function getStoredAuthMethod() {
+  return localStorage.getItem(AUTH_METHOD_KEY) || "local_jwt";
+}
+
+export function setStoredSession(token, user, { idToken = null, authMethod = "local_jwt" } = {}) {
   if (token) localStorage.setItem(TOKEN_KEY, token);
   if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+  if (idToken) localStorage.setItem(ID_TOKEN_KEY, idToken);
+  if (authMethod) localStorage.setItem(AUTH_METHOD_KEY, authMethod);
 }
 
 export function clearStoredSession() {
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(ID_TOKEN_KEY);
+  localStorage.removeItem(AUTH_METHOD_KEY);
   localStorage.removeItem(USER_KEY);
 }
 
@@ -49,7 +84,7 @@ export function getStoredUser() {
 }
 
 // ============================================================================
-// Penyimpanan Lokal (Fallback Simulasi Penuh ketika FastAPI belum aktif)
+// Penyimpanan Lokal + Enkripsi PII (AES-256-GCM)
 // ============================================================================
 function readStore(key, fallbackFactory) {
   try {
@@ -71,23 +106,60 @@ function writeStore(key, value) {
   }
 }
 
+async function encryptStudentPII(student) {
+  return {
+    ...student,
+    parentPhone: await encryptAESGCM(student.parentPhone || ""),
+  };
+}
+
+async function decryptStudentPII(student) {
+  return {
+    ...student,
+    parentPhone: await decryptAESGCM(student.parentPhone || ""),
+  };
+}
+
+async function readDecryptedStudents() {
+  const rawList = readStore("students", initialStudents);
+  return Promise.all(rawList.map(decryptStudentPII));
+}
+
+async function writeEncryptedStudents(students) {
+  const encryptedList = await Promise.all(students.map(encryptStudentPII));
+  writeStore("students", encryptedList);
+}
+
+async function readDecryptedSettings() {
+  const raw = readStore("settings", initialSettings);
+  return {
+    ...raw,
+    kioskPin: await decryptAESGCM(raw.kioskPin || ""),
+  };
+}
+
+async function writeEncryptedSettings(settings) {
+  const encrypted = {
+    ...settings,
+    kioskPin: await encryptAESGCM(settings.kioskPin || ""),
+  };
+  writeStore("settings", encrypted);
+}
+
 function delay(ms = 120) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function appendAudit(action, detail) {
-  const logs = readStore("audit_logs", initialAuditLogs);
-  const currentUser = getStoredUser();
-  const entry = {
-    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: `${getTodayISO(0)} ${getCurrentTimeWIB()}`,
-    actor: currentUser?.name || "Sistem",
-    role: currentUser?.role || "Admin",
+async function appendAudit(action, detail, extra = {}) {
+  return appendAuditEvent({
     action,
     detail,
-  };
-  writeStore("audit_logs", [entry, ...logs].slice(0, 200));
-  return entry;
+    resource: extra.resource || "system",
+    decision: extra.decision || "ALLOW",
+    severity: extra.severity || "INFO",
+    actorOverride: extra.actorOverride || null,
+    metadata: extra.metadata || {},
+  });
 }
 
 function computeFaceStatus(samples = {}) {
@@ -165,7 +237,12 @@ export const authApi = {
         method: "POST",
         body: JSON.stringify({ username: identifier, password }),
       },
-      () => {
+      async () => {
+        const rate = checkLoginRateLimit();
+        if (rate.blocked) {
+          throw new Error(rate.message);
+        }
+
         const users = readStore("users", initialUsers);
         const key = (identifier || "").trim().toLowerCase();
         const found = users.find(
@@ -174,20 +251,86 @@ export const authApi = {
             (u.nip && u.nip.toLowerCase() === key) ||
             (u.email && u.email.toLowerCase() === key)
         );
+
         if (!found) {
-          throw new Error("Username atau NIP tidak ditemukan.");
+          const fail = recordLoginFailure();
+          await appendAudit(
+            "Login Gagal",
+            `Percobaan login dengan identifier tidak dikenal "${identifier}" (${
+              fail.locked ? "Lockout 60 detik" : `sisa ${fail.remainingAttempts}x`
+            }).`,
+            { resource: "auth:login", decision: "DENY", severity: fail.locked ? "CRITICAL" : "WARN" }
+          );
+          throw new Error(
+            fail.locked
+              ? `Terlalu banyak percobaan gagal. Akun dikunci selama ${fail.remainingSec} detik.`
+              : "Username atau NIP tidak ditemukan."
+          );
         }
+
         if (!found.active) {
+          await appendAudit(
+            "Login Ditolak (Akun Nonaktif)",
+            `Percobaan masuk ke akun nonaktif ${found.username}.`,
+            { resource: "auth:login", decision: "DENY", severity: "WARN", actorOverride: found }
+          );
           throw new Error("Akun ini sedang dinonaktifkan. Hubungi Admin TU.");
         }
-        if (found.passwordHash !== password) {
-          throw new Error("Kata sandi yang Anda masukkan salah.");
+
+        const isPasswordValid = await verifyPasswordPBKDF2(password, found.passwordHash);
+        if (!isPasswordValid) {
+          const fail = recordLoginFailure();
+          await appendAudit(
+            "Login Gagal (Password Salah)",
+            `Kata sandi salah untuk akun ${found.username} (${
+              fail.locked ? "Lockout 60 detik" : `sisa ${fail.remainingAttempts}x`
+            }).`,
+            { resource: "auth:login", decision: "DENY", severity: fail.locked ? "CRITICAL" : "WARN", actorOverride: found }
+          );
+          throw new Error(
+            fail.locked
+              ? `Terlalu banyak percobaan gagal. Terkunci selama ${fail.remainingSec} detik.`
+              : "Kata sandi yang Anda masukkan salah."
+          );
         }
-        const { passwordHash, ...safeUser } = found;
-        const token = `sikece-mock-jwt.${btoa(safeUser.username)}.${Date.now()}`;
-        setStoredSession(token, safeUser);
-        appendAudit("Login Admin", `${safeUser.name} (${safeUser.role}) masuk ke dashboard SIKECE.`);
-        return { token, user: safeUser };
+
+        resetLoginRateLimit();
+
+        // Migrasi otomatis password plaintext dummy menjadi PBKDF2-SHA256
+        if (!String(found.passwordHash).startsWith("pbkdf2$")) {
+          const hashed = await hashPasswordPBKDF2(password);
+          writeStore(
+            "users",
+            users.map((u) => (u.id === found.id ? { ...u, passwordHash: hashed } : u))
+          );
+        }
+
+        const { passwordHash, ...rawSafeUser } = found;
+        const safeUser = { ...rawSafeUser, ...resolveUserAttributes(rawSafeUser) };
+        const jti = `jti-local-${generateRandomString(10)}`;
+        const token = await signJWT(
+          {
+            iss: OIDC_CONFIG.issuer,
+            sub: safeUser.id,
+            aud: "sikece-api",
+            jti,
+            role: safeUser.role,
+            department: safeUser.department,
+            assigned_classes: safeUser.assignedClasses,
+            clearance_level: safeUser.clearanceLevel,
+            auth_method: "local_jwt",
+          },
+          SIM_JWT_SECRET,
+          3600
+        );
+
+        setStoredSession(token, safeUser, { authMethod: "local_jwt" });
+        await appendAudit(
+          "Login Dashboard (JWT HS256)",
+          `${safeUser.name} (${safeUser.role}) masuk menggunakan autentikasi PBKDF2 + JWT HS256.`,
+          { resource: "auth:login", decision: "ALLOW", severity: "INFO", actorOverride: safeUser }
+        );
+        return { token, user: safeUser, authMethod: "local_jwt" };
       }
     );
   },
@@ -196,20 +339,36 @@ export const authApi = {
     return requestWithFallback(
       "/auth/me",
       { method: "GET" },
-      () => {
+      async () => {
         const token = getStoredToken();
         const stored = getStoredUser();
         if (!token || !stored) {
           throw new Error("Belum terautentikasi.");
         }
+
+        const verified = await verifyJWT(token, SIM_JWT_SECRET);
+        if (!verified.valid || isTokenRevoked(verified.payload?.jti)) {
+          await appendAudit(
+            "Verifikasi Token Gagal",
+            verified.reason || "Token dicabut (revoked) atau telah dimanipulasi.",
+            { resource: "auth:me", decision: "DENY", severity: "CRITICAL", actorOverride: stored }
+          );
+          clearStoredSession();
+          throw new Error(verified.reason || "Sesi token tidak valid.");
+        }
+
         const users = readStore("users", initialUsers);
-        const latest = users.find((u) => u.id === stored.id);
+        const latest = users.find((u) => u.id === verified.payload.sub);
         if (!latest || !latest.active) {
           clearStoredSession();
           throw new Error("Sesi tidak aktif.");
         }
-        const { passwordHash, ...safeUser } = latest;
-        setStoredSession(token, safeUser);
+        const { passwordHash, ...rawSafeUser } = latest;
+        const safeUser = { ...rawSafeUser, ...resolveUserAttributes(rawSafeUser) };
+        setStoredSession(token, safeUser, {
+          idToken: getStoredIdToken(),
+          authMethod: getStoredAuthMethod(),
+        });
         return safeUser;
       }
     );
@@ -219,7 +378,7 @@ export const authApi = {
     return requestWithFallback(
       "/auth/me",
       { method: "PUT", body: JSON.stringify(payload) },
-      () => {
+      async () => {
         const current = getStoredUser();
         if (!current) throw new Error("Sesi login tidak ditemukan.");
         const users = readStore("users", initialUsers);
@@ -236,9 +395,17 @@ export const authApi = {
         );
         writeStore("users", updatedUsers);
         const updatedUser = updatedUsers.find((u) => u.id === current.id);
-        const { passwordHash, ...safeUser } = updatedUser;
-        setStoredSession(getStoredToken(), safeUser);
-        appendAudit("Pembaruan Profil", `${safeUser.name} memperbarui informasi profil akun.`);
+        const { passwordHash, ...rawSafeUser } = updatedUser;
+        const safeUser = { ...rawSafeUser, ...resolveUserAttributes(rawSafeUser) };
+        setStoredSession(getStoredToken(), safeUser, {
+          idToken: getStoredIdToken(),
+          authMethod: getStoredAuthMethod(),
+        });
+        await appendAudit(
+          "Pembaruan Profil",
+          `${safeUser.name} memperbarui informasi profil akun.`,
+          { resource: "auth:profile", actorOverride: safeUser }
+        );
         return safeUser;
       }
     );
@@ -251,20 +418,25 @@ export const authApi = {
         method: "PUT",
         body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
       },
-      () => {
+      async () => {
         const current = getStoredUser();
         if (!current) throw new Error("Sesi login tidak ditemukan.");
         const users = readStore("users", initialUsers);
         const target = users.find((u) => u.id === current.id);
         if (!target) throw new Error("Akun tidak ditemukan.");
-        if (target.passwordHash !== currentPassword) {
+        if (!(await verifyPasswordPBKDF2(currentPassword, target.passwordHash))) {
           throw new Error("Kata sandi saat ini tidak sesuai.");
         }
+        const newHash = await hashPasswordPBKDF2(newPassword);
         const updatedUsers = users.map((u) =>
-          u.id === current.id ? { ...u, passwordHash: newPassword } : u
+          u.id === current.id ? { ...u, passwordHash: newHash } : u
         );
         writeStore("users", updatedUsers);
-        appendAudit("Ubah Kata Sandi", `${target.name} berhasil mengubah kata sandi akun.`);
+        await appendAudit(
+          "Ubah Kata Sandi (PBKDF2)",
+          `${target.name} berhasil mengubah kata sandi akun (PBKDF2-HMAC-SHA256).`,
+          { resource: "auth:password", actorOverride: target }
+        );
         return { success: true };
       }
     );
@@ -277,11 +449,12 @@ export const authApi = {
 export const attendanceApi = {
   async getToday(params = {}) {
     const query = params.className ? `?class=${encodeURIComponent(params.className)}` : "";
-    return requestWithFallback(`/attendance/today${query}`, { method: "GET" }, () => {
+    return requestWithFallback(`/attendance/today${query}`, { method: "GET" }, async () => {
+      const currentUser = getStoredUser();
       const today = getTodayISO(0);
-      const students = readStore("students", initialStudents);
+      const students = filterByAbacScope(currentUser, await readDecryptedStudents(), "className");
       const allRecords = readStore("attendance", buildInitialAttendanceRecords);
-      const settings = readStore("settings", initialSettings);
+      const settings = await readDecryptedSettings();
 
       const filteredStudents =
         params.className && params.className !== "Semua Kelas"
@@ -313,11 +486,14 @@ export const attendanceApi = {
     return requestWithFallback(
       "/attendance/recognize",
       { method: "POST", body: formData },
-      () => {
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "scan:operate");
+
         const today = getTodayISO(0);
-        const students = readStore("students", initialStudents);
+        const students = await readDecryptedStudents();
         const allRecords = readStore("attendance", buildInitialAttendanceRecords);
-        const settings = readStore("settings", initialSettings);
+        const settings = await readDecryptedSettings();
 
         const todayNis = new Set(
           allRecords.filter((r) => r.date === today).map((r) => r.nis)
@@ -327,14 +503,12 @@ export const attendanceApi = {
         if (simulatedNis) {
           matched = students.find((s) => s.nis === simulatedNis);
         } else {
-          // Prioritaskan murid aktif yang wajahnya terdaftar dan belum presensi hari ini
           const candidates = students.filter(
             (s) => s.active !== false && s.faceStatus === "registered" && !todayNis.has(s.nis)
           );
           if (candidates.length > 0) {
             matched = candidates[0];
           } else {
-            // Fallback ke murid aktif lainnya yang belum presensi hari ini
             const fallbackWaiting = students.filter(
               (s) => s.active !== false && !todayNis.has(s.nis)
             );
@@ -396,13 +570,21 @@ export const attendanceApi = {
         method: "POST",
         body: JSON.stringify({ nis, date, time, status, note }),
       },
-      () => {
-        const students = readStore("students", initialStudents);
+      async () => {
+        const currentUser = getStoredUser();
+        const students = await readDecryptedStudents();
         const student = students.find((s) => s.nis === nis);
         if (!student) throw new Error("Data murid tidak ditemukan.");
 
+        await enforceAccessOrThrow(
+          currentUser,
+          "attendance:manual",
+          { className: student.className },
+          { overrideReason: note }
+        );
+
         const allRecords = readStore("attendance", buildInitialAttendanceRecords);
-        const settings = readStore("settings", initialSettings);
+        const settings = await readDecryptedSettings();
         const targetDate = date || getTodayISO(0);
         const targetTime = time || getCurrentTimeWIB();
         const computedStatus =
@@ -438,11 +620,12 @@ export const attendanceApi = {
         }
 
         writeStore("attendance", nextRecords);
-        appendAudit(
+        await appendAudit(
           "Koreksi Presensi Manual",
           `Mencatat/mengubah presensi ${student.name} (${student.nis}) pada ${targetDate} menjadi ${computedStatus}${
             note ? ` (${note})` : ""
-          }.`
+          }.`,
+          { resource: `attendance:${student.className}` }
         );
         return record;
       }
@@ -450,9 +633,10 @@ export const attendanceApi = {
   },
 
   async getHistory(params = {}) {
-    return requestWithFallback("/attendance/history", { method: "GET" }, () => {
+    return requestWithFallback("/attendance/history", { method: "GET" }, async () => {
+      const currentUser = getStoredUser();
       const allRecords = readStore("attendance", buildInitialAttendanceRecords);
-      let list = [...allRecords];
+      let list = filterByAbacScope(currentUser, [...allRecords], "className");
 
       if (params.startDate) {
         list = list.filter((r) => r.date >= params.startDate);
@@ -489,9 +673,18 @@ export const attendanceApi = {
   },
 
   async getRecap({ className = "Semua Kelas", period = "bulan", month = "" } = {}) {
-    return requestWithFallback("/attendance/recap", { method: "GET" }, () => {
-      const students = readStore("students", initialStudents);
-      const allRecords = readStore("attendance", buildInitialAttendanceRecords);
+    return requestWithFallback("/attendance/recap", { method: "GET" }, async () => {
+      const currentUser = getStoredUser();
+      if (className && className !== "Semua Kelas") {
+        await enforceAccessOrThrow(currentUser, "recap:read", { className });
+      }
+
+      const students = filterByAbacScope(currentUser, await readDecryptedStudents(), "className");
+      const allRecords = filterByAbacScope(
+        currentUser,
+        readStore("attendance", buildInitialAttendanceRecords),
+        "className"
+      );
 
       const scopedStudents =
         className && className !== "Semua Kelas"
@@ -534,7 +727,6 @@ export const attendanceApi = {
         };
       });
 
-      // Pantauan kedisiplinan: siswa dengan keterlambatan >= 2 atau alpa >= 1
       const disciplinaryWatch = rows
         .filter((r) => r.late >= 2 || r.alpa >= 1)
         .sort((a, b) => b.alpa * 3 + b.late - (a.alpa * 3 + a.late));
@@ -549,12 +741,17 @@ export const attendanceApi = {
   },
 
   async getDashboardOverview() {
-    return requestWithFallback("/attendance/today", { method: "GET" }, () => {
+    return requestWithFallback("/attendance/today", { method: "GET" }, async () => {
+      const currentUser = getStoredUser();
       const today = getTodayISO(0);
-      const students = readStore("students", initialStudents);
-      const allRecords = readStore("attendance", buildInitialAttendanceRecords);
-      const settings = readStore("settings", initialSettings);
-      const classes = readStore("classes", initialClasses);
+      const students = filterByAbacScope(currentUser, await readDecryptedStudents(), "className");
+      const allRecords = filterByAbacScope(
+        currentUser,
+        readStore("attendance", buildInitialAttendanceRecords),
+        "className"
+      );
+      const settings = await readDecryptedSettings();
+      const classes = filterByAbacScope(currentUser, readStore("classes", initialClasses), "name");
 
       const todayRecords = allRecords
         .filter((r) => r.date === today)
@@ -565,7 +762,6 @@ export const attendanceApi = {
         (s) => s.active !== false && !recordedNis.has(s.nis)
       );
 
-      // Tren 5 hari terakhir
       const totalActive = students.filter((s) => s.active !== false).length || 1;
       const weeklyTrend = [-4, -3, -2, -1, 0].map((offset) => {
         const d = getTodayISO(offset);
@@ -600,16 +796,20 @@ export const attendanceApi = {
 // ============================================================================
 export const studentsApi = {
   async getAll() {
-    return requestWithFallback("/students", { method: "GET" }, () => {
-      return readStore("students", initialStudents);
+    return requestWithFallback("/students", { method: "GET" }, async () => {
+      const currentUser = getStoredUser();
+      const students = await readDecryptedStudents();
+      return filterByAbacScope(currentUser, students, "className");
     });
   },
 
   async getByNis(nis) {
-    return requestWithFallback(`/students/${encodeURIComponent(nis)}`, { method: "GET" }, () => {
-      const students = readStore("students", initialStudents);
+    return requestWithFallback(`/students/${encodeURIComponent(nis)}`, { method: "GET" }, async () => {
+      const currentUser = getStoredUser();
+      const students = await readDecryptedStudents();
       const found = students.find((s) => s.nis === nis);
       if (!found) throw new Error(`Murid dengan NIS ${nis} tidak ditemukan.`);
+      await enforceAccessOrThrow(currentUser, "students:read", { className: found.className });
       return found;
     });
   },
@@ -618,8 +818,12 @@ export const studentsApi = {
     return requestWithFallback(
       "/students",
       { method: "POST", body: JSON.stringify(payload) },
-      () => {
-        const students = readStore("students", initialStudents);
+      async () => {
+        const currentUser = getStoredUser();
+        const targetClass = payload.className || "X-A";
+        await enforceAccessOrThrow(currentUser, "students:write", { className: targetClass });
+
+        const students = await readDecryptedStudents();
         const cleanNis = (payload.nis || "").trim();
         if (!cleanNis) throw new Error("NIS wajib diisi.");
         if (students.some((s) => s.nis === cleanNis)) {
@@ -629,17 +833,18 @@ export const studentsApi = {
           nis: cleanNis,
           name: (payload.name || "").trim(),
           gender: payload.gender || "L",
-          className: payload.className || "X-A",
+          className: targetClass,
           active: payload.active !== false,
           faceStatus: "unregistered",
           faceSamples: { front: null, left: null, right: null },
           faceUpdatedAt: null,
           parentPhone: (payload.parentPhone || "").trim(),
         };
-        writeStore("students", [newStudent, ...students]);
-        appendAudit(
+        await writeEncryptedStudents([newStudent, ...students]);
+        await appendAudit(
           "Tambah Data Murid",
-          `Menambahkan murid baru ${newStudent.name} (${newStudent.nis}) ke kelas ${newStudent.className}.`
+          `Menambahkan murid baru ${newStudent.name} (${newStudent.nis}) ke kelas ${newStudent.className}.`,
+          { resource: `students:${newStudent.className}` }
         );
         return newStudent;
       }
@@ -650,10 +855,15 @@ export const studentsApi = {
     return requestWithFallback(
       `/students/${encodeURIComponent(nis)}`,
       { method: "PUT", body: JSON.stringify(payload) },
-      () => {
-        const students = readStore("students", initialStudents);
+      async () => {
+        const currentUser = getStoredUser();
+        const students = await readDecryptedStudents();
         const idx = students.findIndex((s) => s.nis === nis);
         if (idx === -1) throw new Error("Data murid tidak ditemukan.");
+
+        await enforceAccessOrThrow(currentUser, "students:write", {
+          className: students[idx].className,
+        });
 
         const updated = {
           ...students[idx],
@@ -669,18 +879,18 @@ export const studentsApi = {
 
         const next = [...students];
         next[idx] = updated;
-        writeStore("students", next);
+        await writeEncryptedStudents(next);
 
-        // Sinkronkan nama & kelas pada log presensi agar konsisten
         const records = readStore("attendance", buildInitialAttendanceRecords);
         const syncedRecords = records.map((r) =>
           r.nis === nis ? { ...r, name: updated.name, className: updated.className } : r
         );
         writeStore("attendance", syncedRecords);
 
-        appendAudit(
+        await appendAudit(
           "Pembaruan Data Murid",
-          `Memperbarui biodata murid ${updated.name} (${updated.nis}, kelas ${updated.className}).`
+          `Memperbarui biodata murid ${updated.name} (${updated.nis}, kelas ${updated.className}).`,
+          { resource: `students:${updated.className}` }
         );
         return updated;
       }
@@ -691,17 +901,20 @@ export const studentsApi = {
     return requestWithFallback(
       `/students/${encodeURIComponent(nis)}`,
       { method: "DELETE" },
-      () => {
-        const students = readStore("students", initialStudents);
+      async () => {
+        const currentUser = getStoredUser();
+        const students = await readDecryptedStudents();
         const target = students.find((s) => s.nis === nis);
         if (!target) throw new Error("Data murid tidak ditemukan.");
-        writeStore(
-          "students",
-          students.filter((s) => s.nis !== nis)
-        );
-        appendAudit(
+        await enforceAccessOrThrow(currentUser, "students:delete", {
+          className: target.className,
+        });
+
+        await writeEncryptedStudents(students.filter((s) => s.nis !== nis));
+        await appendAudit(
           "Hapus Data Murid",
-          `Menghapus data murid ${target.name} (${target.nis}) dari kelas ${target.className}.`
+          `Menghapus data murid ${target.name} (${target.nis}) dari kelas ${target.className}.`,
+          { resource: `students:${target.className}`, severity: "WARN" }
         );
         return { success: true };
       }
@@ -714,10 +927,15 @@ export const studentsApi = {
     return requestWithFallback(
       `/students/${encodeURIComponent(nis)}/faces`,
       { method: "POST", body: formData },
-      () => {
-        const students = readStore("students", initialStudents);
+      async () => {
+        const currentUser = getStoredUser();
+        const students = await readDecryptedStudents();
         const idx = students.findIndex((s) => s.nis === nis);
         if (idx === -1) throw new Error("Data murid tidak ditemukan.");
+
+        await enforceAccessOrThrow(currentUser, "students:faces", {
+          className: students[idx].className,
+        });
 
         const mergedSamples = {
           front: faceSamples.front ?? students[idx].faceSamples?.front ?? null,
@@ -733,14 +951,15 @@ export const studentsApi = {
         };
         const next = [...students];
         next[idx] = updated;
-        writeStore("students", next);
+        await writeEncryptedStudents(next);
 
         const poseCount = [mergedSamples.front, mergedSamples.left, mergedSamples.right].filter(
           Boolean
         ).length;
-        appendAudit(
+        await appendAudit(
           "Registrasi Dataset Wajah",
-          `Menyimpan ${poseCount}/3 sampel wajah untuk ${updated.name} (${updated.nis}).`
+          `Menyimpan ${poseCount}/3 sampel wajah untuk ${updated.name} (${updated.nis}).`,
+          { resource: `students:${updated.className}` }
         );
         return updated;
       }
@@ -751,8 +970,11 @@ export const studentsApi = {
     return requestWithFallback(
       "/students/import",
       { method: "POST", body: JSON.stringify({ students: validRows }) },
-      () => {
-        const students = readStore("students", initialStudents);
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "students:import");
+
+        const students = await readDecryptedStudents();
         const existingNis = new Set(students.map((s) => s.nis));
         const inserted = [];
 
@@ -773,10 +995,11 @@ export const studentsApi = {
           });
         });
 
-        writeStore("students", [...inserted, ...students]);
-        appendAudit(
+        await writeEncryptedStudents([...inserted, ...students]);
+        await appendAudit(
           "Import Murid Massal",
-          `Berhasil mengimpor ${inserted.length} data murid baru dari file CSV.`
+          `Berhasil mengimpor ${inserted.length} data murid baru dari file CSV.`,
+          { resource: "students:import" }
         );
         return { importedCount: inserted.length, students: inserted };
       }
@@ -787,7 +1010,9 @@ export const studentsApi = {
 export const classesApi = {
   async getAll() {
     return requestWithFallback("/classes", { method: "GET" }, () => {
-      return readStore("classes", initialClasses);
+      const currentUser = getStoredUser();
+      const classes = readStore("classes", initialClasses);
+      return filterByAbacScope(currentUser, classes, "name");
     });
   },
 
@@ -795,7 +1020,10 @@ export const classesApi = {
     return requestWithFallback(
       "/classes",
       { method: "POST", body: JSON.stringify(payload) },
-      () => {
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "classes:write");
+
         const classes = readStore("classes", initialClasses);
         const cleanName = (payload.name || "").trim();
         if (!cleanName) throw new Error("Nama kelas wajib diisi.");
@@ -811,7 +1039,11 @@ export const classesApi = {
           semester: payload.semester || "Ganjil",
         };
         writeStore("classes", [...classes, created]);
-        appendAudit("Tambah Kelas", `Menambahkan rombongan belajar ${created.name} (${created.academicYear}).`);
+        await appendAudit(
+          "Tambah Kelas",
+          `Menambahkan rombongan belajar ${created.name} (${created.academicYear}).`,
+          { resource: `classes:${created.name}` }
+        );
         return created;
       }
     );
@@ -821,7 +1053,10 @@ export const classesApi = {
     return requestWithFallback(
       `/classes/${encodeURIComponent(id)}`,
       { method: "PUT", body: JSON.stringify(payload) },
-      () => {
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "classes:write");
+
         const classes = readStore("classes", initialClasses);
         const idx = classes.findIndex((c) => c.id === id);
         if (idx === -1) throw new Error("Data kelas tidak ditemukan.");
@@ -841,11 +1076,9 @@ export const classesApi = {
         next[idx] = updated;
         writeStore("classes", next);
 
-        // Jika nama kelas berubah, perbarui referensi pada murid & presensi
         if (oldName !== updated.name) {
-          const students = readStore("students", initialStudents);
-          writeStore(
-            "students",
+          const students = await readDecryptedStudents();
+          await writeEncryptedStudents(
             students.map((s) => (s.className === oldName ? { ...s, className: updated.name } : s))
           );
           const records = readStore("attendance", buildInitialAttendanceRecords);
@@ -855,7 +1088,11 @@ export const classesApi = {
           );
         }
 
-        appendAudit("Pembaruan Kelas", `Memperbarui rombongan belajar ${updated.name}.`);
+        await appendAudit(
+          "Pembaruan Kelas",
+          `Memperbarui rombongan belajar ${updated.name}.`,
+          { resource: `classes:${updated.name}` }
+        );
         return updated;
       }
     );
@@ -865,11 +1102,14 @@ export const classesApi = {
     return requestWithFallback(
       `/classes/${encodeURIComponent(id)}`,
       { method: "DELETE" },
-      () => {
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "classes:delete");
+
         const classes = readStore("classes", initialClasses);
         const target = classes.find((c) => c.id === id);
         if (!target) throw new Error("Kelas tidak ditemukan.");
-        const students = readStore("students", initialStudents);
+        const students = await readDecryptedStudents();
         const memberCount = students.filter((s) => s.className === target.name).length;
         if (memberCount > 0) {
           throw new Error(
@@ -880,7 +1120,10 @@ export const classesApi = {
           "classes",
           classes.filter((c) => c.id !== id)
         );
-        appendAudit("Hapus Kelas", `Menghapus kelas ${target.name}.`);
+        await appendAudit("Hapus Kelas", `Menghapus kelas ${target.name}.`, {
+          resource: `classes:${target.name}`,
+          severity: "WARN",
+        });
         return { success: true };
       }
     );
@@ -892,8 +1135,8 @@ export const classesApi = {
 // ============================================================================
 export const settingsApi = {
   async getSettings() {
-    return requestWithFallback("/settings", { method: "GET" }, () => {
-      return readStore("settings", initialSettings);
+    return requestWithFallback("/settings", { method: "GET" }, async () => {
+      return readDecryptedSettings();
     });
   },
 
@@ -901,15 +1144,19 @@ export const settingsApi = {
     return requestWithFallback(
       "/settings",
       { method: "PUT", body: JSON.stringify(payload) },
-      () => {
-        const current = readStore("settings", initialSettings);
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "settings:write");
+
+        const current = await readDecryptedSettings();
         const updated = { ...current, ...payload };
-        writeStore("settings", updated);
-        appendAudit(
+        await writeEncryptedSettings(updated);
+        await appendAudit(
           "Pembaruan Pengaturan",
           `Memperbarui aturan presensi: jam masuk ${updated.jamMasuk} WIB, toleransi ${updated.toleransiMenit} menit, sesi pulang ${
             updated.enableCheckout ? "Aktif" : "Nonaktif"
-          }.`
+          }.`,
+          { resource: "settings:system" }
         );
         return updated;
       }
@@ -927,7 +1174,10 @@ export const settingsApi = {
     return requestWithFallback(
       "/holidays",
       { method: "POST", body: JSON.stringify(payload) },
-      () => {
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "settings:write");
+
         const list = readStore("holidays", initialHolidays);
         if (!payload.date || !payload.title?.trim()) {
           throw new Error("Tanggal dan keterangan hari libur wajib diisi.");
@@ -942,7 +1192,11 @@ export const settingsApi = {
           category: payload.category || "Libur Akademik",
         };
         writeStore("holidays", [...list, created]);
-        appendAudit("Tambah Hari Libur", `Menambahkan hari libur "${created.title}" (${created.date}).`);
+        await appendAudit(
+          "Tambah Hari Libur",
+          `Menambahkan hari libur "${created.title}" (${created.date}).`,
+          { resource: "settings:holidays" }
+        );
         return created;
       }
     );
@@ -952,7 +1206,10 @@ export const settingsApi = {
     return requestWithFallback(
       `/holidays/${encodeURIComponent(id)}`,
       { method: "DELETE" },
-      () => {
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "settings:write");
+
         const list = readStore("holidays", initialHolidays);
         const target = list.find((h) => h.id === id);
         writeStore(
@@ -960,7 +1217,11 @@ export const settingsApi = {
           list.filter((h) => h.id !== id)
         );
         if (target) {
-          appendAudit("Hapus Hari Libur", `Menghapus hari libur "${target.title}" (${target.date}).`);
+          await appendAudit(
+            "Hapus Hari Libur",
+            `Menghapus hari libur "${target.title}" (${target.date}).`,
+            { resource: "settings:holidays", severity: "WARN" }
+          );
         }
         return { success: true };
       }
@@ -969,7 +1230,10 @@ export const settingsApi = {
 
   async getUsers() {
     return requestWithFallback("/users", { method: "GET" }, () => {
-      return readStore("users", initialUsers).map(({ passwordHash, ...rest }) => rest);
+      return readStore("users", initialUsers).map(({ passwordHash, ...rest }) => ({
+        ...rest,
+        ...resolveUserAttributes(rest),
+      }));
     });
   },
 
@@ -977,7 +1241,10 @@ export const settingsApi = {
     return requestWithFallback(
       "/users",
       { method: "POST", body: JSON.stringify(payload) },
-      () => {
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "users:manage");
+
         const users = readStore("users", initialUsers);
         const username = (payload.username || "").trim().toLowerCase();
         if (!username || !payload.name?.trim()) {
@@ -986,19 +1253,30 @@ export const settingsApi = {
         if (users.some((u) => u.username.toLowerCase() === username)) {
           throw new Error(`Username "${username}" sudah digunakan.`);
         }
+        const hashedPassword = await hashPasswordPBKDF2(payload.password || "sikece123");
+        const role = payload.role || "Operator TU";
+        const defaultAttrs = resolveUserAttributes({ role });
         const created = {
           id: `usr-${Date.now()}`,
           username,
           nip: (payload.nip || "").trim(),
           name: payload.name.trim(),
-          role: payload.role || "Operator TU",
-          position: (payload.position || payload.role || "Staf Sekolah").trim(),
+          role,
+          position: (payload.position || role || "Staf Sekolah").trim(),
+          department: defaultAttrs.department,
+          assignedClasses: payload.assignedClasses || defaultAttrs.assignedClasses,
+          clearanceLevel: defaultAttrs.clearanceLevel,
+          mfaEnabled: defaultAttrs.mfaEnabled,
           email: (payload.email || "").trim(),
           active: payload.active !== false,
-          passwordHash: payload.password || "sikece123",
+          passwordHash: hashedPassword,
         };
         writeStore("users", [...users, created]);
-        appendAudit("Tambah Akun Pengguna", `Membuat akun ${created.name} (${created.role}).`);
+        await appendAudit(
+          "Tambah Akun Pengguna",
+          `Membuat akun ${created.name} (${created.role}) dengan password hash PBKDF2.`,
+          { resource: "settings:users" }
+        );
         const { passwordHash, ...safeUser } = created;
         return safeUser;
       }
@@ -1009,10 +1287,16 @@ export const settingsApi = {
     return requestWithFallback(
       `/users/${encodeURIComponent(id)}`,
       { method: "PUT", body: JSON.stringify(payload) },
-      () => {
+      async () => {
+        const currentUser = getStoredUser();
+        await enforceAccessOrThrow(currentUser, "users:manage");
+
         const users = readStore("users", initialUsers);
         const idx = users.findIndex((u) => u.id === id);
         if (idx === -1) throw new Error("Akun pengguna tidak ditemukan.");
+        const nextPasswordHash = payload.password
+          ? await hashPasswordPBKDF2(payload.password)
+          : undefined;
         const updated = {
           ...users[idx],
           name: payload.name !== undefined ? payload.name.trim() : users[idx].name,
@@ -1021,14 +1305,15 @@ export const settingsApi = {
           position: payload.position !== undefined ? payload.position.trim() : users[idx].position,
           email: payload.email !== undefined ? payload.email.trim() : users[idx].email,
           active: payload.active !== undefined ? payload.active : users[idx].active,
-          ...(payload.password ? { passwordHash: payload.password } : {}),
+          ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
         };
         const next = [...users];
         next[idx] = updated;
         writeStore("users", next);
-        appendAudit(
+        await appendAudit(
           "Pembaruan Akun Pengguna",
-          `Memperbarui akun ${updated.name} (Status: ${updated.active ? "Aktif" : "Nonaktif"}).`
+          `Memperbarui akun ${updated.name} (Status: ${updated.active ? "Aktif" : "Nonaktif"}).`,
+          { resource: "settings:users" }
         );
         const { passwordHash, ...safeUser } = updated;
         return safeUser;
@@ -1037,8 +1322,8 @@ export const settingsApi = {
   },
 
   async getAuditLogs() {
-    return requestWithFallback("/audit-logs", { method: "GET" }, () => {
-      return readStore("audit_logs", initialAuditLogs);
+    return requestWithFallback("/audit-logs", { method: "GET" }, async () => {
+      return getAuditTrail();
     });
   },
 

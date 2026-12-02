@@ -3,6 +3,8 @@ import ErrorBoundary from "./components/ui/ErrorBoundary";
 import { ProtectedRoute } from "./context/AuthContext";
 
 import LoginAdmin from "./pages/LoginAdmin";
+import OAuthAuthorize from "./pages/OAuthAuthorize";
+import OAuthCallback from "./pages/OAuthCallback";
 import AdminDashboard from "./pages/AdminDashboard";
 import ScanPresensi from "./pages/ScanPresensi";
 import DaftarMurid from "./pages/DaftarMurid";
@@ -12,6 +14,7 @@ import ManajemenKelas from "./pages/ManajemenKelas";
 import HistoryPresensi from "./pages/HistoryPresensi";
 import RekapLaporan from "./pages/RekapLaporan";
 import PengaturanSistem from "./pages/PengaturanSistem";
+import SecurityCenter from "./pages/SecurityCenter";
 import ProfilAdmin from "./pages/ProfilAdmin";
 import PanduanOperasional from "./pages/PanduanOperasional";
 import Forbidden403 from "./pages/Forbidden403";
@@ -21,14 +24,16 @@ export default function App() {
   return (
     <ErrorBoundary>
       <Routes>
-        {/* Publik */}
+        {/* Publik & OAuth 2.0 / OIDC */}
         <Route path="/login" element={<LoginAdmin />} />
+        <Route path="/oauth/authorize" element={<OAuthAuthorize />} />
+        <Route path="/oauth/callback" element={<OAuthCallback />} />
 
         {/* Operasional */}
         <Route
           path="/"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU"]}>
               <ScanPresensi />
             </ProtectedRoute>
           }
@@ -36,7 +41,7 @@ export default function App() {
         <Route
           path="/scan"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU"]}>
               <ScanPresensi />
             </ProtectedRoute>
           }
@@ -44,7 +49,7 @@ export default function App() {
         <Route
           path="/dashboard"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
               <AdminDashboard />
             </ProtectedRoute>
           }
@@ -54,7 +59,7 @@ export default function App() {
         <Route
           path="/daftar-murid"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
               <DaftarMurid />
             </ProtectedRoute>
           }
@@ -62,7 +67,7 @@ export default function App() {
         <Route
           path="/daftar-murid/import"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU"]}>
               <ImportMurid />
             </ProtectedRoute>
           }
@@ -70,7 +75,7 @@ export default function App() {
         <Route
           path="/daftar-murid/:nis"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
               <DetailMurid />
             </ProtectedRoute>
           }
@@ -78,7 +83,7 @@ export default function App() {
         <Route
           path="/kelas"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU"]}>
               <ManajemenKelas />
             </ProtectedRoute>
           }
@@ -88,7 +93,7 @@ export default function App() {
         <Route
           path="/history-presensi"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
               <HistoryPresensi />
             </ProtectedRoute>
           }
@@ -96,25 +101,33 @@ export default function App() {
         <Route
           path="/rekap-laporan"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
               <RekapLaporan />
             </ProtectedRoute>
           }
         />
 
-        {/* Sistem & Akun */}
+        {/* Sistem, Keamanan & Akun */}
         <Route
           path="/pengaturan"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin"]}>
               <PengaturanSistem />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/security"
+          element={
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
+              <SecurityCenter />
             </ProtectedRoute>
           }
         />
         <Route
           path="/profil"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
               <ProfilAdmin />
             </ProtectedRoute>
           }
@@ -122,7 +135,7 @@ export default function App() {
         <Route
           path="/panduan"
           element={
-            <ProtectedRoute>
+            <ProtectedRoute allowedRoles={["Admin", "Operator TU", "Guru"]}>
               <PanduanOperasional />
             </ProtectedRoute>
           }
