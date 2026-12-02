@@ -1,25 +1,60 @@
-import { CalendarDays } from "lucide-react";
-import { currentClass, todayLabel } from "../data/dummyData";
+import { Link } from "react-router-dom";
+import { CalendarDays, ChevronRight } from "lucide-react";
+import { formatDateLongIndo, getTodayISO } from "../utils/attendanceUtils";
 
-export default function PageHeader({ title, description }) {
+export default function PageHeader({
+  title,
+  description,
+  breadcrumbs = [{ label: "SIKECE Admin", to: "/dashboard" }],
+  actions,
+  showDate = true,
+}) {
+  const todayText = formatDateLongIndo(getTodayISO(0));
+
   return (
-    <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+    <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-start md:justify-between print:hidden">
       <div>
-        <p className="mb-2 text-sm text-brand-dark/50">
-          Presensi sekolah <span className="mx-1">›</span>
-          <span className="font-medium text-brand-dark/70">
-            Kelas {currentClass.name}
-          </span>
-        </p>
-        <h1 className="text-4xl font-extrabold text-brand-dark">{title}</h1>
+        <nav aria-label="Breadcrumb" className="mb-2 flex flex-wrap items-center gap-1 text-xs sm:text-sm text-brand-dark/55">
+          {breadcrumbs.map((crumb, idx) => {
+            const isLast = idx === breadcrumbs.length - 1;
+            return (
+              <span key={`${crumb.label}-${idx}`} className="inline-flex items-center gap-1">
+                {idx > 0 && <ChevronRight size={14} className="text-brand-dark/35" />}
+                {crumb.to && !isLast ? (
+                  <Link
+                    to={crumb.to}
+                    className="transition-colors hover:text-brand-dark"
+                  >
+                    {crumb.label}
+                  </Link>
+                ) : (
+                  <span className={isLast ? "font-semibold text-brand-dark/80" : ""}>
+                    {crumb.label}
+                  </span>
+                )}
+              </span>
+            );
+          })}
+        </nav>
+
+        <h1 className="text-2xl font-extrabold tracking-tight text-brand-dark sm:text-3xl">
+          {title}
+        </h1>
         {description && (
-          <p className="mt-2 max-w-xl text-brand-dark/60">{description}</p>
+          <p className="mt-1.5 max-w-2xl text-sm text-brand-dark/65">
+            {description}
+          </p>
         )}
       </div>
 
-      <div className="flex items-center gap-2 rounded-full border border-brand-dark/10 bg-white px-4 py-2 text-sm font-medium text-brand-dark shadow-sm">
-        <CalendarDays size={16} className="text-brand-dark/50" />
-        {todayLabel}
+      <div className="flex flex-wrap items-center gap-2.5">
+        {showDate && (
+          <div className="inline-flex items-center gap-2 rounded-full border border-slate-200/80 bg-white px-4 py-2 text-xs sm:text-sm font-medium text-brand-dark shadow-sm">
+            <CalendarDays size={15} className="text-brand" />
+            <span>{todayText}</span>
+          </div>
+        )}
+        {actions}
       </div>
     </div>
   );
