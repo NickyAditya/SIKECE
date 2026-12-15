@@ -158,27 +158,30 @@ async function readUsersFromStoreOrDb() {
     try {
       const { data, error } = await supabase.from("users").select("*");
       if (!error && Array.isArray(data) && data.length > 0) {
-        return data.map((row) => ({
-          id: row.id,
-          username: row.username,
-          nip: row.nip || "",
-          name: row.name,
-          role: row.role,
-          position: row.position || row.role,
-          department: row.department,
-          assignedClasses: Array.isArray(row.assigned_classes) ? row.assigned_classes : ["*"],
-          clearanceLevel: row.clearance_level ?? 1,
-          mfaEnabled: Boolean(row.mfa_enabled),
-          email: row.email || "",
-          active: row.active !== false,
-          passwordHash: row.password_hash,
-        }));
+        return data
+          .map((row) => ({
+            id: row.id,
+            username: row.username,
+            nip: row.nip || "",
+            name: row.name,
+            role: row.role,
+            position: row.position || row.role,
+            department: row.department,
+            assignedClasses: Array.isArray(row.assigned_classes) ? row.assigned_classes : ["*"],
+            clearanceLevel: row.clearance_level ?? 1,
+            mfaEnabled: Boolean(row.mfa_enabled),
+            email: row.email || "",
+            active: row.active !== false,
+            passwordHash: row.password_hash,
+          }))
+          .filter((u) => u.role === "Admin" || u.role === "Guru");
       }
     } catch {
       // fallback ke localStorage
     }
   }
-  return readStore("users", initialUsers);
+  const stored = readStore("users", initialUsers);
+  return stored.filter((u) => u.role === "Admin" || u.role === "Guru");
 }
 
 async function readDecryptedSettings() {
@@ -823,15 +826,28 @@ export const attendanceApi = {
         (s) => s.active !== false && !recordedNis.has(s.nis)
       );
 
-      const totalActive = students.filter((s) => s.active !== false).length || 1;
-      const weeklyTrend = [-4, -3, -2, -1, 0].map((offset) => {
-        const d = getTodayISO(offset);
-        const dayRecs = allRecords.filter((r) => r.date === d);
-        const onTime = dayRecs.filter((r) => r.status === "Tepat Waktu").length;
-        const late = dayRecs.filter((r) => r.status === "Terlambat").length;
-        const present = onTime + late;
-        const rate = Math.round((present / totalActive) * 100);
-        return { date: d, onTime, late, present, total: totalActive, rate };
+      const classSummaries = classes.map((cls) => {
+        const classStudents = students.filter(
+          (s) => s.active !== false && s.className === cls.name
+        );
+        const classNis = new Set(classStudents.map((s) => s.nis));
+        const classTodayRecords = todayRecords.filter((r) => classNis.has(r.nis));
+        const clsSummary = getAttendanceSummary(classStudents, classTodayRecords);
+        return {
+          id: cls.id,
+          className: cls.name,
+          homeroomTeacher: cls.homeroomTeacher || "—",
+          total: clsSummary.total,
+          attended: clsSummary.attended,
+          onTime: clsSummary.onTime,
+          late: clsSummary.late,
+          absentExcused: clsSummary.izin + clsSummary.sakit + clsSummary.alpa,
+          izin: clsSummary.izin,
+          sakit: clsSummary.sakit,
+          alpa: clsSummary.alpa,
+          pending: clsSummary.pending,
+          rate: clsSummary.rate,
+        };
       });
 
       const unregisteredFaceCount = students.filter(
@@ -843,9 +859,9 @@ export const attendanceApi = {
         settings,
         summary,
         classes,
+        classSummaries,
         todayRecords,
         waitingStudents,
-        weeklyTrend,
         unregisteredFaceCount,
       };
     });
@@ -1358,7 +1374,7 @@ export const settingsApi = {
           throw new Error(`Username "${username}" sudah digunakan.`);
         }
         const hashedPassword = await hashPasswordPBKDF2(payload.password || "sikece123");
-        const role = payload.role || "Operator TU";
+        const role = payload.role === "Admin" ? "Admin" : "Guru";
         const defaultAttrs = resolveUserAttributes({ role });
         const created = {
           id: `usr-${Date.now()}`,

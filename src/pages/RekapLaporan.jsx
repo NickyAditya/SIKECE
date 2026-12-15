@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Download,
@@ -6,6 +6,11 @@ import {
   AlertTriangle,
   FileBarChart2,
   ExternalLink,
+  Users,
+  CalendarDays,
+  UserCheck,
+  UserX,
+  TrendingUp,
 } from "lucide-react";
 import Layout from "../components/Layout";
 import PageHeader from "../components/PageHeader";
@@ -57,6 +62,39 @@ export default function RekapLaporan() {
     loadData();
   }, [loadData]);
 
+  // Ringkasan agregat periode untuk Kartu Ringkasan Periode
+  const periodSummary = useMemo(() => {
+    const rows = recap?.rows || [];
+    const totalStudents = rows.length;
+    const effectiveDays = recap?.effectiveDays || 0;
+    const totalOnTime = rows.reduce((acc, r) => acc + r.onTime, 0);
+    const totalLate = rows.reduce((acc, r) => acc + r.late, 0);
+    const totalPresent = totalOnTime + totalLate;
+    const totalSakit = rows.reduce((acc, r) => acc + r.sakit, 0);
+    const totalIzin = rows.reduce((acc, r) => acc + r.izin, 0);
+    const totalAlpa = rows.reduce((acc, r) => acc + r.alpa, 0);
+    const totalAbsent = totalSakit + totalIzin + totalAlpa;
+    const avgPercentage =
+      totalStudents === 0
+        ? 0
+        : Math.round(
+            (rows.reduce((acc, r) => acc + r.percentage, 0) / totalStudents) * 10
+          ) / 10;
+
+    return {
+      totalStudents,
+      effectiveDays,
+      totalOnTime,
+      totalLate,
+      totalPresent,
+      totalSakit,
+      totalIzin,
+      totalAlpa,
+      totalAbsent,
+      avgPercentage,
+    };
+  }, [recap]);
+
   const handleExportCSV = () => {
     if (!recap) return;
     const headers = [
@@ -66,10 +104,10 @@ export default function RekapLaporan() {
       "Kelas",
       "Tepat Waktu",
       "Terlambat",
+      "Total Hadir",
       "Sakit",
       "Izin",
       "Alpa",
-      "Total Hadir",
       "Persentase Kehadiran (%)",
     ];
     const rows = recap.rows.map((r, i) => [
@@ -79,11 +117,11 @@ export default function RekapLaporan() {
       r.className,
       r.onTime,
       r.late,
+      r.hadir,
       r.sakit,
       r.izin,
       r.alpa,
-      r.hadir,
-      `${r.percentage}%`,
+      `${r.percentage.toFixed(1)}%`,
     ]);
     const suffix = period === "bulan" ? month : `semester-${settings?.semester || "aktif"}`;
     exportToCSV(`rekap-presensi-${classFilter}-${suffix}.csv`, headers, rows);
@@ -102,7 +140,9 @@ export default function RekapLaporan() {
     period === "bulan"
       ? `Bulan ${month}`
       : `Semester ${settings?.semester || "Ganjil"} TA ${settings?.academicYear || "2026/2027"}`
-  } · Hari Efektif Tercatat: ${recap?.effectiveDays || 0} hari`;
+  } · Hari Efektif Tercatat: ${recap?.effectiveDays || 0} hari · Rata-rata Kehadiran: ${periodSummary.avgPercentage
+    .toFixed(1)
+    .replace(".", ",")}%`;
 
   return (
     <Layout footerNote="Rekapitulasi Laporan · Siap Ekspor CSV & Cetak Kop Resmi">
@@ -114,9 +154,9 @@ export default function RekapLaporan() {
 
       <PageHeader
         title="Rekapitulasi Laporan"
-        description="Matriks kehadiran siswa per kelas berdasarkan bulan atau semester, pantauan kedisiplinan, ekspor CSV, dan cetak PDF berkop resmi."
+        description="Matriks kehadiran siswa per kelas berdasarkan bulan atau semester, persentase kehadiran, pantauan kedisiplinan, ekspor CSV, dan cetak PDF berkop resmi."
         breadcrumbs={[
-          { label: "SIKECE Admin", to: "/dashboard" },
+          { label: "SIKECE", to: "/dashboard" },
           { label: "Presensi" },
           { label: "Rekap Laporan" },
         ]}
@@ -210,9 +250,87 @@ export default function RekapLaporan() {
       </div>
 
       {loading || !recap ? (
-        <TableSkeleton rows={8} cols={9} />
+        <TableSkeleton rows={8} cols={10} />
       ) : (
         <div className="space-y-6">
+          {/* Kartu Ringkasan Periode */}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-5 print:hidden">
+            <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="flex items-center gap-2.5 text-brand-dark/65">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-light text-brand">
+                  <Users size={16} />
+                </span>
+                <span className="text-xs font-semibold">Total Murid</span>
+              </div>
+              <p className="mt-2.5 text-2xl font-extrabold text-brand-dark">
+                {periodSummary.totalStudents}
+              </p>
+              <p className="mt-0.5 text-[11px] text-brand-dark/55">
+                {classFilter === "Semua Kelas" ? `${classes.length} kelas aktif` : `Kelas ${classFilter}`}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="flex items-center gap-2.5 text-brand-dark/65">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-light text-brand">
+                  <CalendarDays size={16} />
+                </span>
+                <span className="text-xs font-semibold">Hari Efektif</span>
+              </div>
+              <p className="mt-2.5 text-2xl font-extrabold text-brand-dark">
+                {periodSummary.effectiveDays}
+              </p>
+              <p className="mt-0.5 text-[11px] text-brand-dark/55">
+                Hari sekolah tercatat
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="flex items-center gap-2.5 text-brand-dark/65">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-light text-brand">
+                  <UserCheck size={16} />
+                </span>
+                <span className="text-xs font-semibold">Total Kehadiran</span>
+              </div>
+              <p className="mt-2.5 text-2xl font-extrabold text-brand">
+                {periodSummary.totalPresent}
+              </p>
+              <p className="mt-0.5 text-[11px] text-brand-dark/55">
+                {periodSummary.totalOnTime} tepat waktu · {periodSummary.totalLate} terlambat
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="flex items-center gap-2.5 text-brand-dark/65">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-warn-bg text-warn-text">
+                  <UserX size={16} />
+                </span>
+                <span className="text-xs font-semibold">Ketidakhadiran</span>
+              </div>
+              <p className="mt-2.5 text-2xl font-extrabold text-brand-dark">
+                {periodSummary.totalAbsent}
+              </p>
+              <p className="mt-0.5 text-[11px] text-brand-dark/55">
+                {periodSummary.totalSakit} sakit · {periodSummary.totalIzin} izin · {periodSummary.totalAlpa} alpa
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-brand-dark bg-brand-dark p-4 text-white shadow-sm">
+              <div className="flex items-center gap-2.5 text-white/80">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-brand-light">
+                  <TrendingUp size={16} />
+                </span>
+                <span className="text-xs font-semibold">Rata-Rata Kehadiran</span>
+              </div>
+              <p className="mt-2.5 text-2xl font-extrabold">
+                {periodSummary.avgPercentage.toFixed(1).replace(".", ",")}%
+              </p>
+              <p className="mt-0.5 text-[11px] text-white/70">
+                Periode {period === "bulan" ? month : `Semester ${settings?.semester || "Ganjil"}`}
+              </p>
+            </div>
+          </div>
+
           {/* Widget Pantauan Kedisiplinan (disembunyikan saat cetak) */}
           {recap.disciplinaryWatch.length > 0 && (
             <div className="rounded-xl border border-warn-text/20 bg-warn-bg/60 p-5 print:hidden">
@@ -275,7 +393,7 @@ export default function RekapLaporan() {
               />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+                <table className="w-full min-w-[820px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 bg-brand-dark text-xs uppercase tracking-wider text-white">
                       <th className="rounded-tl-lg px-3 py-3 font-semibold print:rounded-none">
@@ -290,11 +408,14 @@ export default function RekapLaporan() {
                       <th className="px-3 py-3 text-center font-semibold">
                         Terlambat
                       </th>
+                      <th className="px-3 py-3 text-center font-semibold">
+                        Total Hadir
+                      </th>
                       <th className="px-3 py-3 text-center font-semibold">Sakit</th>
                       <th className="px-3 py-3 text-center font-semibold">Izin</th>
                       <th className="px-3 py-3 text-center font-semibold">Alpa</th>
                       <th className="rounded-tr-lg px-3 py-3 text-right font-semibold print:rounded-none">
-                        Kehadiran
+                        Persentase (%)
                       </th>
                     </tr>
                   </thead>
@@ -323,6 +444,9 @@ export default function RekapLaporan() {
                         </td>
                         <td className="px-3 py-3 text-center font-semibold text-warn-text">
                           {row.late}
+                        </td>
+                        <td className="px-3 py-3 text-center font-bold text-brand-dark">
+                          {row.hadir}
                         </td>
                         <td className="px-3 py-3 text-center text-brand-dark/75">
                           {row.sakit}

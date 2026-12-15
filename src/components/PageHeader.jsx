@@ -5,7 +5,7 @@ import { formatDateLongIndo, getTodayISO } from "../utils/attendanceUtils";
 export default function PageHeader({
   title,
   description,
-  breadcrumbs = [{ label: "SIKECE Admin", to: "/dashboard" }],
+  breadcrumbs = [{ label: "SIKECE", to: "/dashboard" }],
   actions,
   showDate = true,
 }) {

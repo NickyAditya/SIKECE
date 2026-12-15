@@ -140,7 +140,7 @@ export default function ManajemenKelas() {
         title="Data Kelas"
         description="Kelola rombongan belajar, wali kelas, dan tahun ajaran aktif yang terhubung otomatis ke seluruh halaman presensi."
         breadcrumbs={[
-          { label: "SIKECE Admin", to: "/dashboard" },
+          { label: "SIKECE", to: "/dashboard" },
           { label: "Data Master" },
           { label: "Data Kelas" },
         ]}

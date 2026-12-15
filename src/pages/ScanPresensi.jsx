@@ -433,7 +433,7 @@ export default function ScanPresensi() {
           title="Scan Presensi Wajah"
           description="Arahkan wajah siswa ke kamera untuk verifikasi identitas biometrik secara otomatis dan real-time."
           breadcrumbs={[
-            { label: "SIKECE Admin", to: "/dashboard" },
+            { label: "SIKECE", to: "/dashboard" },
             { label: "Scan Presensi" },
           ]}
           actions={

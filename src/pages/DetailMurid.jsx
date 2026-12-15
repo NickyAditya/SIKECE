@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ScanFace,
   History,
+  Info,
 } from "lucide-react";
 import Layout from "../components/Layout";
 import PageHeader from "../components/PageHeader";
@@ -19,6 +20,7 @@ import StatusBadge from "../components/StatusBadge";
 import { TableSkeleton } from "../components/ui/Skeleton";
 import EmptyState from "../components/ui/EmptyState";
 import { attendanceApi, classesApi, studentsApi } from "../services/api";
+import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { formatDateShortIndo } from "../utils/attendanceUtils";
 
@@ -33,7 +35,11 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
 export default function DetailMurid() {
   const { nis } = useParams();
   const navigate = useNavigate();
+  const { can } = useAuth();
   const { showToast } = useToast();
+
+  const canEdit = can("students:write").allowed;
+  const canManageFaces = can("students:faces").allowed;
 
   const [loading, setLoading] = useState(true);
   const [student, setStudent] = useState(null);
@@ -266,11 +272,15 @@ export default function DetailMurid() {
         title={student ? student.name : "Detail Murid"}
         description={
           student
-            ? `NIS ${student.nis} · Kelas ${student.className} · Kelola biodata dan 3 pose dataset wajah.`
+            ? `NIS ${student.nis} · Kelas ${student.className} · ${
+                canEdit
+                  ? "Kelola biodata dan 3 pose dataset wajah."
+                  : "Profil biodata, status dataset wajah, dan riwayat presensi siswa."
+              }`
             : "Memuat detail siswa..."
         }
         breadcrumbs={[
-          { label: "SIKECE Admin", to: "/dashboard" },
+          { label: "SIKECE", to: "/dashboard" },
           { label: "Daftar Murid", to: "/daftar-murid" },
           { label: student?.nis || nis },
         ]}
@@ -290,6 +300,15 @@ export default function DetailMurid() {
         <TableSkeleton rows={5} cols={3} />
       ) : (
         <div className="space-y-6">
+          {!canEdit && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-brand/20 bg-brand-light/70 px-4 py-3 text-xs text-brand-dark">
+              <Info size={16} className="mt-0.5 shrink-0 text-brand" />
+              <p className="leading-relaxed">
+                <strong>Mode Lihat Saja</strong> — Anda masuk sebagai Guru/Wali Kelas. Perubahan biodata dan dataset foto wajah hanya dapat dilakukan oleh Admin.
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_1.35fr]">
             {/* Kartu Biodata */}
             <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-sm sm:p-6">
@@ -333,9 +352,10 @@ export default function DetailMurid() {
                     </label>
                     <select
                       id="detail-class"
+                      disabled={!canEdit}
                       value={form.className}
                       onChange={(e) => setForm({ ...form, className: e.target.value })}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand disabled:cursor-not-allowed disabled:bg-brand-surface/70 disabled:text-brand-dark/70"
                     >
                       {classes.map((c) => (
                         <option key={c.id} value={c.name}>
@@ -356,9 +376,11 @@ export default function DetailMurid() {
                   <input
                     id="detail-name"
                     type="text"
+                    disabled={!canEdit}
+                    readOnly={!canEdit}
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand disabled:cursor-not-allowed disabled:bg-brand-surface/70 disabled:text-brand-dark/70"
                   />
                 </div>
 
@@ -372,9 +394,10 @@ export default function DetailMurid() {
                     </label>
                     <select
                       id="detail-gender"
+                      disabled={!canEdit}
                       value={form.gender}
                       onChange={(e) => setForm({ ...form, gender: e.target.value })}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand disabled:cursor-not-allowed disabled:bg-brand-surface/70 disabled:text-brand-dark/70"
                     >
                       <option value="L">Laki-laki</option>
                       <option value="P">Perempuan</option>
@@ -390,16 +413,22 @@ export default function DetailMurid() {
                     <input
                       id="detail-phone"
                       type="tel"
+                      disabled={!canEdit}
+                      readOnly={!canEdit}
                       value={form.parentPhone}
                       onChange={(e) =>
                         setForm({ ...form, parentPhone: e.target.value })
                       }
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand disabled:cursor-not-allowed disabled:bg-brand-surface/70 disabled:text-brand-dark/70"
                     />
                   </div>
                 </div>
 
-                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200/80 bg-brand-surface/50 px-3.5 py-2.5">
+                <label
+                  className={`flex items-center justify-between rounded-xl border border-slate-200/80 bg-brand-surface/50 px-3.5 py-2.5 ${
+                    canEdit ? "cursor-pointer" : "cursor-not-allowed opacity-80"
+                  }`}
+                >
                   <div>
                     <p className="text-xs font-bold text-brand-dark">Status Siswa Aktif</p>
                     <p className="text-[11px] text-brand-dark/55">
@@ -408,38 +437,41 @@ export default function DetailMurid() {
                   </div>
                   <input
                     type="checkbox"
+                    disabled={!canEdit}
                     checked={form.active}
                     onChange={(e) => setForm({ ...form, active: e.target.checked })}
-                    className="h-4 w-4 accent-brand"
+                    className="h-4 w-4 accent-brand disabled:cursor-not-allowed"
                   />
                 </label>
 
-                <div className="flex flex-col gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => saveAll(false)}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:opacity-60"
-                  >
-                    <Save size={16} />
-                    {saving ? "Menyimpan..." : "Simpan Biodata & Dataset Wajah"}
-                  </button>
+                {canEdit && (
+                  <div className="flex flex-col gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => saveAll(false)}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-dark disabled:opacity-60"
+                    >
+                      <Save size={16} />
+                      {saving ? "Menyimpan..." : "Simpan Biodata & Dataset Wajah"}
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => saveAll(true)}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-light px-4 py-2.5 text-sm font-bold text-brand-dark transition-colors hover:bg-brand-light/80 disabled:opacity-60"
-                  >
-                    Simpan & Lanjut Murid Berikutnya
-                    <ArrowRight size={16} />
-                    {remainingUnregistered > 0 && (
-                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] text-brand">
-                        {remainingUnregistered} tersisa
-                      </span>
-                    )}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => saveAll(true)}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-light px-4 py-2.5 text-sm font-bold text-brand-dark transition-colors hover:bg-brand-light/80 disabled:opacity-60"
+                    >
+                      Simpan & Lanjut Murid Berikutnya
+                      <ArrowRight size={16} />
+                      {remainingUnregistered > 0 && (
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[11px] text-brand">
+                          {remainingUnregistered} tersisa
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -449,10 +481,14 @@ export default function DetailMurid() {
                 <div>
                   <h2 className="flex items-center gap-2 text-base font-bold text-brand-dark">
                     <ScanFace size={18} className="text-brand" />
-                    Registrasi Dataset Wajah Multi-Sudut
+                    {canManageFaces
+                      ? "Registrasi Dataset Wajah Multi-Sudut"
+                      : "Status Dataset Wajah Siswa"}
                   </h2>
                   <p className="text-xs text-brand-dark/55">
-                    Ambil 3 pose (depan, kiri, kanan) via webcam atau unggah file `.jpg`/`.png` (maks. 2 MB).
+                    {canManageFaces
+                      ? "Ambil 3 pose (depan, kiri, kanan) via webcam atau unggah file `.jpg`/`.png` (maks. 2 MB)."
+                      : "Pratinjau kelengkapan 3 pose wajah terdaftar untuk pemindaian presensi."}
                   </p>
                 </div>
                 <span className="rounded-full bg-brand-surface px-3 py-1 text-xs font-bold text-brand-dark">
@@ -460,83 +496,86 @@ export default function DetailMurid() {
                 </span>
               </div>
 
-              {/* Pilihan Pose Aktif untuk Webcam */}
-              <div className="mb-4 flex flex-wrap items-center gap-2">
-                {POSES.map((pose) => {
-                  const hasImg = Boolean(samples[pose.key]);
-                  const isSelected = activePose === pose.key;
-                  return (
-                    <button
-                      key={pose.key}
-                      type="button"
-                      onClick={() => setActivePose(pose.key)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                        isSelected
-                          ? "border-brand bg-brand text-white"
-                          : hasImg
-                          ? "border-brand/25 bg-brand-light text-brand-dark"
-                          : "border-slate-200 bg-white text-brand-dark hover:bg-brand-surface"
-                      }`}
-                    >
-                      {hasImg && <CheckCircle2 size={13} />}
-                      {pose.label}
-                    </button>
-                  );
-                })}
-              </div>
+              {/* Pilihan Pose & Area Webcam Capture (khusus Admin / students:faces) */}
+              {canManageFaces && (
+                <>
+                  <div className="mb-4 flex flex-wrap items-center gap-2">
+                    {POSES.map((pose) => {
+                      const hasImg = Boolean(samples[pose.key]);
+                      const isSelected = activePose === pose.key;
+                      return (
+                        <button
+                          key={pose.key}
+                          type="button"
+                          onClick={() => setActivePose(pose.key)}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                            isSelected
+                              ? "border-brand bg-brand text-white"
+                              : hasImg
+                              ? "border-brand/25 bg-brand-light text-brand-dark"
+                              : "border-slate-200 bg-white text-brand-dark hover:bg-brand-surface"
+                          }`}
+                        >
+                          {hasImg && <CheckCircle2 size={13} />}
+                          {pose.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-              {/* Area Webcam Capture */}
-              <div className="mb-4 overflow-hidden rounded-xl bg-brand-dark text-white">
-                <div className="relative flex aspect-[16/9] max-h-[260px] w-full items-center justify-center">
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    muted
-                    className={`h-full w-full scale-x-[-1] object-cover ${
-                      cameraOn ? "block" : "hidden"
-                    }`}
-                  />
-                  <canvas ref={canvasRef} className="hidden" />
-                  {!cameraOn && (
-                    <div className="p-6 text-center">
-                      <Camera size={28} className="mx-auto text-white/70" />
-                      <p className="mt-2 text-sm font-semibold">
-                        Pose Aktif: {POSES.find((p) => p.key === activePose)?.label}
-                      </p>
-                      <p className="mt-0.5 text-xs text-white/60">
-                        {POSES.find((p) => p.key === activePose)?.hint}
-                      </p>
-                      {cameraMsg && (
-                        <p className="mt-2 rounded-lg bg-warn-bg/20 px-3 py-1.5 text-xs text-warn-bg">
-                          {cameraMsg}
-                        </p>
+                  <div className="mb-4 overflow-hidden rounded-xl bg-brand-dark text-white">
+                    <div className="relative flex aspect-[16/9] max-h-[260px] w-full items-center justify-center">
+                      <video
+                        ref={videoRef}
+                        playsInline
+                        muted
+                        className={`h-full w-full scale-x-[-1] object-cover ${
+                          cameraOn ? "block" : "hidden"
+                        }`}
+                      />
+                      <canvas ref={canvasRef} className="hidden" />
+                      {!cameraOn && (
+                        <div className="p-6 text-center">
+                          <Camera size={28} className="mx-auto text-white/70" />
+                          <p className="mt-2 text-sm font-semibold">
+                            Pose Aktif: {POSES.find((p) => p.key === activePose)?.label}
+                          </p>
+                          <p className="mt-0.5 text-xs text-white/60">
+                            {POSES.find((p) => p.key === activePose)?.hint}
+                          </p>
+                          {cameraMsg && (
+                            <p className="mt-2 rounded-lg bg-warn-bg/20 px-3 py-1.5 text-xs text-warn-bg">
+                              {cameraMsg}
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-black/25 px-4 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => (cameraOn ? stopCamera() : startCamera())}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
-                  >
-                    {cameraOn ? <VideoOff size={14} /> : <Camera size={14} />}
-                    {cameraOn ? "Matikan Kamera" : "Buka Webcam"}
-                  </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-black/25 px-4 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => (cameraOn ? stopCamera() : startCamera())}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
+                      >
+                        {cameraOn ? <VideoOff size={14} /> : <Camera size={14} />}
+                        {cameraOn ? "Matikan Kamera" : "Buka Webcam"}
+                      </button>
 
-                  {cameraOn && (
-                    <button
-                      type="button"
-                      onClick={capturePoseFromWebcam}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-brand-light px-3.5 py-1.5 text-xs font-bold text-brand-dark hover:opacity-90"
-                    >
-                      <Camera size={14} />
-                      Ambil Foto ({POSES.find((p) => p.key === activePose)?.label})
-                    </button>
-                  )}
-                </div>
-              </div>
+                      {cameraOn && (
+                        <button
+                          type="button"
+                          onClick={capturePoseFromWebcam}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-brand-light px-3.5 py-1.5 text-xs font-bold text-brand-dark hover:opacity-90"
+                        >
+                          <Camera size={14} />
+                          Ambil Foto ({POSES.find((p) => p.key === activePose)?.label})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
 
               {/* Grid 3 Sampel Pose */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -555,16 +594,18 @@ export default function DetailMurid() {
                               alt={`Sampel wajah ${pose.label}`}
                               className="h-full w-full object-cover"
                             />
-                            <button
-                              type="button"
-                              aria-label={`Hapus foto pose ${pose.label}`}
-                              onClick={() =>
-                                setSamples((prev) => ({ ...prev, [pose.key]: null }))
-                              }
-                              className="absolute right-2 top-2 rounded-lg bg-black/60 p-1.5 text-white hover:bg-red-600"
-                            >
-                              <Trash2 size={13} />
-                            </button>
+                            {canManageFaces && (
+                              <button
+                                type="button"
+                                aria-label={`Hapus foto pose ${pose.label}`}
+                                onClick={() =>
+                                  setSamples((prev) => ({ ...prev, [pose.key]: null }))
+                                }
+                                className="absolute right-2 top-2 rounded-lg bg-black/60 p-1.5 text-white hover:bg-red-600"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
                           </>
                         ) : (
                           <div className="flex h-full flex-col items-center justify-center p-3 text-center text-brand-dark/45">
@@ -579,18 +620,24 @@ export default function DetailMurid() {
                         <span className="text-[11px] font-bold text-brand-dark">
                           {pose.label}
                         </span>
-                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-brand-surface px-2 py-1 text-[11px] font-semibold text-brand-dark hover:bg-brand-light">
-                          <Upload size={11} />
-                          Unggah
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png"
-                            className="hidden"
-                            onChange={(e) =>
-                              handleUploadFile(pose.key, e.target.files?.[0])
-                            }
-                          />
-                        </label>
+                        {canManageFaces ? (
+                          <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-brand-surface px-2 py-1 text-[11px] font-semibold text-brand-dark hover:bg-brand-light">
+                            <Upload size={11} />
+                            Unggah
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png"
+                              className="hidden"
+                              onChange={(e) =>
+                                handleUploadFile(pose.key, e.target.files?.[0])
+                              }
+                            />
+                          </label>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-brand-dark/55">
+                            {imgSrc ? "Tersedia" : "Kosong"}
+                          </span>
+                        )}
                       </div>
                     </div>
                   );

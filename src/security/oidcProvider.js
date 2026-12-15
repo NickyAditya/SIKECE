@@ -61,7 +61,12 @@ function mapDbUserRow(row) {
 function readUsers() {
   try {
     const raw = localStorage.getItem(USERS_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((u) => u.role === "Admin" || u.role === "Guru");
+      }
+    }
   } catch {
     // ignore parse error
   }
@@ -73,7 +78,9 @@ async function readUsersAsync() {
     try {
       const { data, error } = await supabase.from("users").select("*");
       if (!error && Array.isArray(data) && data.length > 0) {
-        return data.map(mapDbUserRow);
+        return data
+          .map(mapDbUserRow)
+          .filter((u) => u.role === "Admin" || u.role === "Guru");
       }
     } catch {
       // fallback ke localStorage

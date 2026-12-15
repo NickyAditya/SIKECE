@@ -18,16 +18,15 @@ import {
   UserCircle,
   HelpCircle,
   LogOut,
-  ShieldCheck,
 } from "lucide-react";
 import { school } from "../data/dummyData";
 import { useAuth } from "../context/AuthContext";
 import { getInitials } from "../utils/attendanceUtils";
 
-const DATA_MASTER_ITEMS = [
-  { to: "/daftar-murid", label: "Daftar Murid", desc: "Biodata & dataset wajah", icon: Users, roles: ["Admin", "Operator TU", "Guru"] },
-  { to: "/kelas", label: "Data Kelas", desc: "Rombel & wali kelas", icon: BookOpen, roles: ["Admin", "Operator TU"] },
-  { to: "/daftar-murid/import", label: "Import Massal", desc: "Unggah siswa via CSV", icon: Upload, roles: ["Admin", "Operator TU"] },
+const ADMIN_DATA_MASTER_ITEMS = [
+  { to: "/daftar-murid", label: "Daftar Murid", desc: "Biodata & dataset wajah", icon: Users },
+  { to: "/kelas", label: "Data Kelas", desc: "Rombel & wali kelas", icon: BookOpen },
+  { to: "/daftar-murid/import", label: "Import Massal", desc: "Unggah siswa via CSV", icon: Upload },
 ];
 
 const PRESENSI_ITEMS = [
@@ -128,11 +127,8 @@ export default function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const profileRef = useRef(null);
 
-  const visibleDataMaster = DATA_MASTER_ITEMS.filter(
-    (item) => !item.roles || item.roles.includes(user?.role)
-  );
+  const isAdmin = user?.role === "Admin";
   const canScan = can("scan:operate").allowed;
-  const canSecurity = can("security:view").allowed;
   const canSettings = can("settings:write").allowed;
 
   const isDataMasterActive =
@@ -203,14 +199,16 @@ export default function Navbar() {
             <School size={21} strokeWidth={2.25} />
           </div>
           <div className="leading-tight">
-            <p className="text-base font-bold text-white sm:text-lg">{school.name}</p>
+            <p className="text-base font-bold text-white sm:text-lg">
+              SIKECE · {school.name}
+            </p>
             <p className="text-[10px] font-semibold tracking-wider text-white/65 sm:text-[11px]">
               {school.tagline}
             </p>
           </div>
         </Link>
 
-        {/* Menu Utama Desktop (RBAC-filtered) */}
+        {/* Menu Utama Desktop (RBAC-filtered: Admin vs Guru) */}
         <nav aria-label="Navigasi utama" className="hidden items-center gap-1 lg:flex">
           <NavLink to="/dashboard" className={navLinkClass}>
             <LayoutDashboard size={16} strokeWidth={2.25} />
@@ -227,12 +225,19 @@ export default function Navbar() {
             </NavLink>
           )}
 
-          <DesktopDropdown
-            label="Data Master"
-            icon={Database}
-            items={visibleDataMaster}
-            isGroupActive={isDataMasterActive}
-          />
+          {isAdmin ? (
+            <DesktopDropdown
+              label="Data Master"
+              icon={Database}
+              items={ADMIN_DATA_MASTER_ITEMS}
+              isGroupActive={isDataMasterActive}
+            />
+          ) : (
+            <NavLink to="/daftar-murid" className={navLinkClass}>
+              <Users size={16} strokeWidth={2.25} />
+              <span>Daftar Murid</span>
+            </NavLink>
+          )}
 
           <DesktopDropdown
             label="Presensi"
@@ -240,13 +245,6 @@ export default function Navbar() {
             items={PRESENSI_ITEMS}
             isGroupActive={isPresensiActive}
           />
-
-          {canSecurity && (
-            <NavLink to="/security" className={navLinkClass}>
-              <ShieldCheck size={16} strokeWidth={2.25} />
-              <span>Keamanan</span>
-            </NavLink>
-          )}
 
           {canSettings && (
             <NavLink to="/pengaturan" className={navLinkClass}>
@@ -263,19 +261,19 @@ export default function Navbar() {
               type="button"
               aria-expanded={profileOpen}
               aria-haspopup="menu"
-              aria-label="Menu akun admin"
+              aria-label="Menu akun pengguna"
               onClick={() => setProfileOpen((v) => !v)}
               className="flex items-center gap-2.5 rounded-full py-1 pl-1 pr-2.5 text-left transition-colors hover:bg-white/10"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-xs font-bold text-white">
-                {getInitials(user?.name || "Admin")}
+                {getInitials(user?.name || "Pengguna")}
               </span>
               <span className="hidden leading-tight sm:block">
                 <span className="block max-w-[140px] truncate text-sm font-semibold text-white">
-                  {user?.name || "Administrator"}
+                  {user?.name || "Pengguna"}
                 </span>
                 <span className="block text-xs text-white/65">
-                  {user?.role || "Admin"}
+                  {user?.role || "Guru"}
                 </span>
               </span>
               <ChevronDown
@@ -363,8 +361,8 @@ export default function Navbar() {
                   <School size={18} />
                 </span>
                 <div>
-                  <p className="text-sm font-bold">{school.name}</p>
-                  <p className="text-[10px] text-white/60">SIKECE Admin</p>
+                  <p className="text-sm font-bold">SIKECE · {school.name}</p>
+                  <p className="text-[10px] text-white/60">{user?.role}</p>
                 </div>
               </div>
               <button
@@ -410,9 +408,12 @@ export default function Navbar() {
 
               <div className="space-y-1">
                 <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-white/45">
-                  Data Master
+                  {isAdmin ? "Data Master" : "Siswa"}
                 </p>
-                {visibleDataMaster.map((item) => {
+                {(isAdmin
+                  ? ADMIN_DATA_MASTER_ITEMS
+                  : [ADMIN_DATA_MASTER_ITEMS[0]]
+                ).map((item) => {
                   const Icon = item.icon;
                   return (
                     <NavLink
@@ -459,19 +460,6 @@ export default function Navbar() {
                 <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-white/45">
                   Sistem & Akun
                 </p>
-                {canSecurity && (
-                  <NavLink
-                    to="/security"
-                    className={({ isActive }) =>
-                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
-                        isActive ? "bg-brand-light text-brand-dark" : "text-white/85 hover:bg-white/10"
-                      }`
-                    }
-                  >
-                    <ShieldCheck size={17} />
-                    Security Center
-                  </NavLink>
-                )}
                 {canSettings && (
                   <NavLink
                     to="/pengaturan"

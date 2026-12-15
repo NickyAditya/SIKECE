@@ -202,7 +202,7 @@ export default function HistoryPresensi() {
         title="Riwayat Presensi Harian"
         description="Telusuri log kehadiran hasil pemindaian wajah, filter berdasarkan tanggal/kelas/status, dan lakukan koreksi manual bila diperlukan."
         breadcrumbs={[
-          { label: "SIKECE Admin", to: "/dashboard" },
+          { label: "SIKECE", to: "/dashboard" },
           { label: "Presensi" },
           { label: "Riwayat Harian" },
         ]}

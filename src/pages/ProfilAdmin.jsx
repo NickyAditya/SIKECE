@@ -103,7 +103,7 @@ export default function ProfilAdmin() {
         title="Profil Saya"
         description="Perbarui informasi identitas akun dan ubah kata sandi Anda secara berkala."
         breadcrumbs={[
-          { label: "SIKECE Admin", to: "/dashboard" },
+          { label: "SIKECE", to: "/dashboard" },
           { label: "Profil Saya" },
         ]}
       />

@@ -85,7 +85,7 @@ async function seedInitialChain() {
       id: src.id || `log-seed-${i + 1}`,
       index: i,
       timestamp: src.timestamp,
-      actorId: src.role === "Admin" ? "usr-1" : src.role === "Operator TU" ? "usr-2" : "usr-3",
+      actorId: src.role === "Admin" ? "usr-1" : "usr-3",
       actorName: src.actor,
       actorRole: src.role,
       actor: src.actor,

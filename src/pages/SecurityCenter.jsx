@@ -307,7 +307,7 @@ export default function SecurityCenter() {
         <div className="space-y-6">
           <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-sm">
             <h2 className="text-base font-bold text-brand-dark">
-              Daftar Aktor & Trust Boundary (6 Aktor Terlibat)
+              Daftar Aktor & Trust Boundary ({STRIDE_ACTORS.length} Aktor Terlibat)
             </h2>
             <p className="mt-1 text-xs text-brand-dark/60">
               Pemetaan seluruh aktor internal, perangkat kiosk, subjek biometrik, dan pentester eksternal (lihat dokumentasi lengkap di <code className="rounded bg-brand-surface px-1.5 py-0.5">SECURITY_STRIDE.md</code>).
@@ -413,7 +413,7 @@ export default function SecurityCenter() {
               Simulator Policy Engine (RBAC + ABAC)
             </h2>
             <p className="mt-1 text-xs text-brand-dark/60">
-              Uji evaluasi akses berdasarkan kombinasi Role (RBAC), Atribut Kelas Guru (`assignedClasses`), dan Atribut Jam Operasional (`06:00–17:00`).
+              Uji evaluasi akses berdasarkan kombinasi Role (RBAC: Admin & Guru) serta Atribut Kelas Guru (`assignedClasses`).
             </p>
 
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -479,21 +479,6 @@ export default function SecurityCenter() {
               </div>
             </div>
 
-            {simAction === "attendance:manual" && simRole === ROLES.OPERATOR && (
-              <div className="mt-3">
-                <label className="mb-1 block text-xs font-semibold text-brand-dark">
-                  Alasan Override (wajib &ge; 5 karakter jika di luar jam 06:00–17:00)
-                </label>
-                <input
-                  type="text"
-                  value={simNote}
-                  onChange={(e) => setSimNote(e.target.value)}
-                  placeholder="Contoh: Surat izin resmi dari wali murid"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-brand-dark"
-                />
-              </div>
-            )}
-
             <div
               className={`mt-4 flex items-start gap-3 rounded-xl border p-4 ${
                 simDecision.allowed
@@ -526,7 +511,6 @@ export default function SecurityCenter() {
                   <tr className="border-b border-slate-200 text-brand-dark/60">
                     <th className="py-2 pr-4 font-semibold">Permission</th>
                     <th className="py-2 px-3 text-center font-semibold">Admin</th>
-                    <th className="py-2 px-3 text-center font-semibold">Operator TU</th>
                     <th className="py-2 px-3 text-center font-semibold">Guru (Scoped)</th>
                   </tr>
                 </thead>
@@ -537,7 +521,7 @@ export default function SecurityCenter() {
                         <span className="font-semibold text-brand-dark">{label}</span>{" "}
                         <code className="text-[11px] text-brand-dark/50">({perm})</code>
                       </td>
-                      {[ROLES.ADMIN, ROLES.OPERATOR, ROLES.GURU].map((role) => {
+                      {[ROLES.ADMIN, ROLES.GURU].map((role) => {
                         const has = ROLE_PERMISSIONS[role].includes(perm);
                         return (
                           <td key={role} className="py-2.5 px-3 text-center">

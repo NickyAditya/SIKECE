@@ -171,7 +171,7 @@ export default function ImportMurid() {
         title="Import Murid Massal"
         description="Unggah data siswa secara massal menggunakan file CSV. Sistem akan memvalidasi duplikasi NIS dan ketersediaan kelas sebelum disimpan."
         breadcrumbs={[
-          { label: "SIKECE Admin", to: "/dashboard" },
+          { label: "SIKECE", to: "/dashboard" },
           { label: "Daftar Murid", to: "/daftar-murid" },
           { label: "Import Massal" },
         ]}

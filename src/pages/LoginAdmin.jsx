@@ -23,7 +23,8 @@ import {
 import { checkLoginRateLimit } from "../security/rateLimit";
 
 const DEMO_ACCOUNTS = [
-  { label: "Guru", username: "guru", password: "guru123", desc: "Pantau & laporan (Wali Kelas XI-IPA)" },
+  { label: "Admin", username: "admin", password: "admin123", desc: "Akses penuh seluruh kelas" },
+  { label: "Guru", username: "guru", password: "guru123", desc: "Wali Kelas XI-IPA" },
 ];
 
 export default function LoginAdmin() {
@@ -98,7 +99,7 @@ export default function LoginAdmin() {
             <School size={28} strokeWidth={2.25} />
           </div>
           <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-brand-dark">
-            SIKECE Admin
+            Portal Presensi SIKECE
           </h1>
           <p className="mt-1 text-sm font-medium text-brand-dark/70">
             {school.fullName}
@@ -113,7 +114,7 @@ export default function LoginAdmin() {
           <div className="mb-5">
             <h2 className="text-lg font-bold text-brand-dark">Masuk ke Dashboard</h2>
             <p className="mt-0.5 text-xs text-brand-dark/60">
-              Gunakan akun Admin TU, Operator, atau Guru yang terdaftar.
+              Gunakan akun Admin atau Guru yang terdaftar.
             </p>
           </div>
 
@@ -211,13 +212,13 @@ export default function LoginAdmin() {
             </button>
           </form>
 
-          {/* Akun Demo Siap Klik (Khusus Guru) */}
+          {/* Akun Demo Siap Klik (Admin & Guru) */}
           <div className="mt-6 border-t border-slate-100 pt-4">
             <p className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand-dark/55">
               <ShieldCheck size={14} className="text-brand" />
               Akun Demo Pengujian (Klik untuk mengisi)
             </p>
-            <div className="grid grid-cols-1 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {DEMO_ACCOUNTS.map((acc) => (
                 <button
                   key={acc.username}
@@ -229,7 +230,7 @@ export default function LoginAdmin() {
                     <p className="text-xs font-bold text-brand-dark">{acc.label}</p>
                     <p className="text-[11px] text-brand-dark/60">{acc.desc}</p>
                   </div>
-                  <span className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-brand">
+                  <span className="rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-brand">
                     {acc.username}
                   </span>
                 </button>

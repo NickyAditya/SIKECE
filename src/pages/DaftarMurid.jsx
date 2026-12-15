@@ -21,12 +21,18 @@ import ConfirmDialog from "../components/ui/ConfirmDialog";
 import EmptyState from "../components/ui/EmptyState";
 import { CardSkeleton, TableSkeleton } from "../components/ui/Skeleton";
 import { attendanceApi, classesApi, studentsApi } from "../services/api";
+import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { exportToCSV } from "../utils/exportUtils";
 import { getTodayISO } from "../utils/attendanceUtils";
 
 export default function DaftarMurid() {
+  const { user, can } = useAuth();
   const { showToast } = useToast();
+
+  const canImport = can("students:import").allowed;
+  const canWrite = can("students:write").allowed;
+  const canDelete = can("students:delete").allowed;
 
   const [loading, setLoading] = useState(true);
   const [students, setStudents] = useState([]);
@@ -244,30 +250,40 @@ export default function DaftarMurid() {
     <Layout footerNote="Data Master Murid · Kelola Biodata & Dataset Wajah">
       <PageHeader
         title="Daftar Murid"
-        description="Kelola data induk seluruh siswa MA Sirnamiskin, status dataset biometrik wajah, dan kehadiran hari ini."
+        description={
+          user?.role === "Guru"
+            ? `Daftar murid kelas ${(user.assignedClasses || []).join(", ")}, status dataset wajah, dan kehadiran hari ini.`
+            : "Kelola data induk seluruh siswa MA Sirnamiskin, status dataset biometrik wajah, dan kehadiran hari ini."
+        }
         breadcrumbs={[
-          { label: "SIKECE Admin", to: "/dashboard" },
-          { label: "Data Master" },
+          { label: "SIKECE", to: "/dashboard" },
+          ...(user?.role === "Admin" ? [{ label: "Data Master" }] : []),
           { label: "Daftar Murid" },
         ]}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/daftar-murid/import"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2 text-sm font-semibold text-brand-dark shadow-sm transition-colors hover:bg-brand-surface"
-            >
-              <Upload size={15} />
-              Import CSV
-            </Link>
-            <button
-              type="button"
-              onClick={() => setAddOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-dark"
-            >
-              <UserPlus size={16} />
-              Tambah Murid
-            </button>
-          </div>
+          (canImport || canWrite) ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {canImport && (
+                <Link
+                  to="/daftar-murid/import"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2 text-sm font-semibold text-brand-dark shadow-sm transition-colors hover:bg-brand-surface"
+                >
+                  <Upload size={15} />
+                  Import CSV
+                </Link>
+              )}
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => setAddOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-dark"
+                >
+                  <UserPlus size={16} />
+                  Tambah Murid
+                </button>
+              )}
+            </div>
+          ) : null
         }
       />
 
@@ -294,7 +310,9 @@ export default function DaftarMurid() {
                   Master Data Siswa
                 </h2>
                 <p className="text-xs text-brand-dark/55">
-                  Klik nama atau tombol detail untuk mengatur 3 pose sampel wajah siswa.
+                  {canWrite
+                    ? "Klik nama atau tombol detail untuk mengatur biodata dan 3 pose sampel wajah siswa."
+                    : "Klik nama atau tombol detail untuk melihat profil dan riwayat kehadiran individu siswa."}
                 </p>
               </div>
               <button
@@ -447,22 +465,24 @@ export default function DaftarMurid() {
                             <div className="inline-flex items-center gap-1.5">
                               <Link
                                 to={`/daftar-murid/${s.nis}`}
-                                aria-label={`Detail dan registrasi wajah ${s.name}`}
-                                title="Detail & Registrasi Wajah"
+                                aria-label={`Lihat detail murid ${s.name}`}
+                                title={canWrite ? "Detail & Registrasi Wajah" : "Lihat Detail Murid"}
                                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-brand-dark transition-colors hover:bg-brand-light"
                               >
                                 <ScanFace size={14} className="text-brand" />
                                 <span className="hidden xl:inline">Detail</span>
                                 <ExternalLink size={12} className="text-brand-dark/50" />
                               </Link>
-                              <button
-                                type="button"
-                                aria-label={`Hapus data murid ${s.name}`}
-                                onClick={() => setDeleteTarget(s)}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-dark/45 transition-colors hover:bg-red-50 hover:text-red-600"
-                              >
-                                <Trash2 size={15} />
-                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  aria-label={`Hapus data murid ${s.name}`}
+                                  onClick={() => setDeleteTarget(s)}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-dark/45 transition-colors hover:bg-red-50 hover:text-red-600"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -487,151 +507,155 @@ export default function DaftarMurid() {
         </>
       )}
 
-      {/* Modal Tambah Murid Baru */}
-      <Modal
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        title="Tambah Murid Baru"
-        description="Masukkan biodata siswa baru MA Sirnamiskin. Sampel wajah dapat direkam setelah data disimpan."
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setAddOpen(false)}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-brand-dark hover:bg-brand-surface"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              form="add-student-form"
-              disabled={savingAdd}
-              className="rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50"
-            >
-              {savingAdd ? "Menyimpan..." : "Simpan Murid"}
-            </button>
-          </>
-        }
-      >
-        <form id="add-student-form" onSubmit={handleCreateStudent} className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      {/* Modal Tambah Murid Baru (khusus Admin / students:write) */}
+      {canWrite && (
+        <Modal
+          open={addOpen}
+          onClose={() => setAddOpen(false)}
+          title="Tambah Murid Baru"
+          description="Masukkan biodata siswa baru MA Sirnamiskin. Sampel wajah dapat direkam setelah data disimpan."
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={() => setAddOpen(false)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-brand-dark hover:bg-brand-surface"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                form="add-student-form"
+                disabled={savingAdd}
+                className="rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-dark disabled:opacity-50"
+              >
+                {savingAdd ? "Menyimpan..." : "Simpan Murid"}
+              </button>
+            </>
+          }
+        >
+          <form id="add-student-form" onSubmit={handleCreateStudent} className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="stu-nis"
+                  className="mb-1.5 block text-xs font-semibold text-brand-dark"
+                >
+                  NIS *
+                </label>
+                <input
+                  id="stu-nis"
+                  type="text"
+                  required
+                  value={formState.nis}
+                  onChange={(e) => setFormState({ ...formState, nis: e.target.value })}
+                  placeholder="Contoh: 25261099"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="stu-class"
+                  className="mb-1.5 block text-xs font-semibold text-brand-dark"
+                >
+                  Kelas *
+                </label>
+                <select
+                  id="stu-class"
+                  value={formState.className}
+                  onChange={(e) =>
+                    setFormState({ ...formState, className: e.target.value })
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
+                >
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             <div>
               <label
-                htmlFor="stu-nis"
+                htmlFor="stu-name"
                 className="mb-1.5 block text-xs font-semibold text-brand-dark"
               >
-                NIS *
+                Nama Lengkap *
               </label>
               <input
-                id="stu-nis"
+                id="stu-name"
                 type="text"
                 required
-                value={formState.nis}
-                onChange={(e) => setFormState({ ...formState, nis: e.target.value })}
-                placeholder="Contoh: 25261099"
+                value={formState.name}
+                onChange={(e) => setFormState({ ...formState, name: e.target.value })}
+                placeholder="Nama lengkap sesuai data sekolah"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
               />
             </div>
 
-            <div>
-              <label
-                htmlFor="stu-class"
-                className="mb-1.5 block text-xs font-semibold text-brand-dark"
-              >
-                Kelas *
-              </label>
-              <select
-                id="stu-class"
-                value={formState.className}
-                onChange={(e) =>
-                  setFormState({ ...formState, className: e.target.value })
-                }
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
-              >
-                {classes.map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="stu-gender"
+                  className="mb-1.5 block text-xs font-semibold text-brand-dark"
+                >
+                  Jenis Kelamin
+                </label>
+                <select
+                  id="stu-gender"
+                  value={formState.gender}
+                  onChange={(e) =>
+                    setFormState({ ...formState, gender: e.target.value })
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
+                >
+                  <option value="L">Laki-laki</option>
+                  <option value="P">Perempuan</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="stu-phone"
+                  className="mb-1.5 block text-xs font-semibold text-brand-dark"
+                >
+                  No. Telepon Orang Tua
+                </label>
+                <input
+                  id="stu-phone"
+                  type="tel"
+                  value={formState.parentPhone}
+                  onChange={(e) =>
+                    setFormState({ ...formState, parentPhone: e.target.value })
+                  }
+                  placeholder="0812xxxxxxxx"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
+                />
+              </div>
             </div>
-          </div>
+          </form>
+        </Modal>
+      )}
 
-          <div>
-            <label
-              htmlFor="stu-name"
-              className="mb-1.5 block text-xs font-semibold text-brand-dark"
-            >
-              Nama Lengkap *
-            </label>
-            <input
-              id="stu-name"
-              type="text"
-              required
-              value={formState.name}
-              onChange={(e) => setFormState({ ...formState, name: e.target.value })}
-              placeholder="Nama lengkap sesuai data sekolah"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="stu-gender"
-                className="mb-1.5 block text-xs font-semibold text-brand-dark"
-              >
-                Jenis Kelamin
-              </label>
-              <select
-                id="stu-gender"
-                value={formState.gender}
-                onChange={(e) =>
-                  setFormState({ ...formState, gender: e.target.value })
-                }
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
-              >
-                <option value="L">Laki-laki</option>
-                <option value="P">Perempuan</option>
-              </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor="stu-phone"
-                className="mb-1.5 block text-xs font-semibold text-brand-dark"
-              >
-                No. Telepon Orang Tua
-              </label>
-              <input
-                id="stu-phone"
-                type="tel"
-                value={formState.parentPhone}
-                onChange={(e) =>
-                  setFormState({ ...formState, parentPhone: e.target.value })
-                }
-                placeholder="0812xxxxxxxx"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-brand-dark outline-none focus:border-brand"
-              />
-            </div>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Dialog Konfirmasi Hapus */}
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={handleDeleteStudent}
-        loading={deleting}
-        title="Hapus Data Murid?"
-        message={
-          deleteTarget
-            ? `Anda akan menghapus data ${deleteTarget.name} (NIS ${deleteTarget.nis}) beserta sampel dataset wajahnya. Tindakan ini akan dicatat pada Log Aktivitas Admin.`
-            : ""
-        }
-        confirmLabel="Ya, Hapus Murid"
-      />
+      {/* Dialog Konfirmasi Hapus (khusus Admin / students:delete) */}
+      {canDelete && (
+        <ConfirmDialog
+          open={Boolean(deleteTarget)}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={handleDeleteStudent}
+          loading={deleting}
+          title="Hapus Data Murid?"
+          message={
+            deleteTarget
+              ? `Anda akan menghapus data ${deleteTarget.name} (NIS ${deleteTarget.nis}) beserta sampel dataset wajahnya. Tindakan ini akan dicatat pada Log Aktivitas Admin.`
+              : ""
+          }
+          confirmLabel="Ya, Hapus Murid"
+        />
+      )}
     </Layout>
   );
 }

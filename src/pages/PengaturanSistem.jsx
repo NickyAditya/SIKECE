@@ -23,7 +23,7 @@ import { formatDateShortIndo } from "../utils/attendanceUtils";
 const TABS = [
   { id: "schedule", label: "Jam Masuk & Sesi", icon: Clock },
   { id: "holidays", label: "Kalender Libur", icon: CalendarOff },
-  { id: "users", label: "Akun Operator & Guru", icon: Users },
+  { id: "users", label: "Akun Admin & Guru", icon: Users },
   { id: "audit", label: "Log Aktivitas Admin", icon: ScrollText },
 ];
 
@@ -50,7 +50,7 @@ export default function PengaturanSistem() {
     username: "",
     name: "",
     nip: "",
-    role: "Operator TU",
+    role: "Guru",
     position: "",
     email: "",
     password: "",
@@ -163,7 +163,7 @@ export default function PengaturanSistem() {
         username: "",
         name: "",
         nip: "",
-        role: "Operator TU",
+        role: "Guru",
         position: "",
         email: "",
         password: "",
@@ -215,9 +215,9 @@ export default function PengaturanSistem() {
     <Layout footerNote="Pengaturan Sistem · Jam Masuk, Kalender Libur, Akun & Audit Log">
       <PageHeader
         title="Pengaturan Sistem"
-        description="Konfigurasi jadwal masuk sekolah, kalender hari libur pesantren/nasional, akun operator & guru, serta log aktivitas admin."
+        description="Konfigurasi jadwal masuk sekolah, kalender hari libur pesantren/nasional, akun Admin & Guru, serta log aktivitas admin."
         breadcrumbs={[
-          { label: "SIKECE Admin", to: "/dashboard" },
+          { label: "SIKECE", to: "/dashboard" },
           { label: "Pengaturan" },
         ]}
       />
@@ -528,16 +528,16 @@ export default function PengaturanSistem() {
             </div>
           )}
 
-          {/* TAB 3: Manajemen Akun Operator & Guru */}
+          {/* TAB 3: Manajemen Akun Admin & Guru */}
           {activeTab === "users" && (
             <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-sm sm:p-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-bold text-brand-dark">
-                    Akun Operator TU & Dewan Guru
+                    Akun Admin & Guru
                   </h2>
                   <p className="text-xs text-brand-dark/55">
-                    Kelola hak akses pengguna yang dapat masuk ke dashboard SIKECE.
+                    Kelola hak akses akun Admin dan Dewan Guru yang dapat masuk ke SIKECE.
                   </p>
                 </div>
                 <button
@@ -687,7 +687,7 @@ export default function PengaturanSistem() {
       <Modal
         open={userModalOpen}
         onClose={() => setUserModalOpen(false)}
-        title="Tambah Akun Operator / Guru"
+        title="Tambah Akun Admin / Guru"
         footer={
           <>
             <button
@@ -734,7 +734,6 @@ export default function PengaturanSistem() {
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-brand"
               >
                 <option value="Admin">Admin</option>
-                <option value="Operator TU">Operator TU</option>
                 <option value="Guru">Guru</option>
               </select>
             </div>

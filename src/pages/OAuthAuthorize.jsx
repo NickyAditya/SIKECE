@@ -17,8 +17,7 @@ import {
 import { checkLoginRateLimit } from "../security/rateLimit";
 
 const DEMO_OIDC_USERS = [
-  { label: "Admin TU", username: "admin", pass: "admin123", scopeInfo: "Full Access (L3)" },
-  { label: "Operator TU", username: "operator", pass: "operator123", scopeInfo: "Operasional (L2)" },
+  { label: "Admin", username: "admin", pass: "admin123", scopeInfo: "Full Access (L3)" },
   { label: "Guru (XI-IPA)", username: "guru", pass: "guru123", scopeInfo: "Scoped ABAC (L1)" },
 ];
 
@@ -178,7 +177,7 @@ export default function OAuthAuthorize() {
                   type="text"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="admin / operator / guru"
+                  placeholder="admin / guru"
                   className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-brand-dark outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
                 />
               </div>
@@ -233,7 +232,7 @@ export default function OAuthAuthorize() {
             <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-brand-dark/55">
               Pilih Akun Aktor Pengujian OIDC
             </p>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {DEMO_OIDC_USERS.map((u) => (
                 <button
                   key={u.username}
