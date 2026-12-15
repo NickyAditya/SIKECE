@@ -21,6 +21,7 @@ import Avatar from "../components/Avatar";
 import StatusBadge from "../components/StatusBadge";
 import Modal from "../components/ui/Modal";
 import { attendanceApi, classesApi } from "../services/api";
+import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { getTodayISO, getCurrentTimeWIB } from "../utils/attendanceUtils";
 
@@ -29,7 +30,10 @@ const COOLDOWN_MS = 5000;
 const STEPS = [
   { title: "Buka Kamera", desc: "Pilih kamera bawaan atau webcam USB." },
   { title: "Pindai Wajah Siswa", desc: "Posisikan wajah di dalam bingkai." },
-  { title: "Verifikasi Otomatis", desc: "Kehadiran tercatat real-time beserta jam." },
+  {
+    title: "Verifikasi Otomatis",
+    desc: "Kehadiran tercatat real-time beserta jam.",
+  },
 ];
 
 function playBeep(isLate = false) {
@@ -53,11 +57,21 @@ function playBeep(isLate = false) {
 }
 
 export default function ScanPresensi() {
+  const { user } = useAuth();
   const { showToast } = useToast();
+
+  const isGuru = user?.role === "Guru";
+  const initialSelectedClass =
+    isGuru &&
+    Array.isArray(user?.assignedClasses) &&
+    user.assignedClasses.length > 0 &&
+    !user.assignedClasses.includes("*")
+      ? user.assignedClasses[0]
+      : "Semua Kelas";
 
   // Data presensi & kelas
   const [classes, setClasses] = useState([]);
-  const [selectedClass, setSelectedClass] = useState("Semua Kelas");
+  const [selectedClass, setSelectedClass] = useState(initialSelectedClass);
   const [todayData, setTodayData] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -91,10 +105,16 @@ export default function ScanPresensi() {
 
   const loadToday = useCallback(async () => {
     try {
-      const [cls, td] = await Promise.all([
-        classesApi.getAll(),
-        attendanceApi.getToday({ className: selectedClass }),
-      ]);
+      const cls = await classesApi.getAll();
+      let effectiveClass = selectedClass;
+      if (isGuru && cls.length > 0) {
+        const isValidAssigned = cls.some((c) => c.name === selectedClass);
+        if (!isValidAssigned || selectedClass === "Semua Kelas") {
+          effectiveClass = cls[0].name;
+          setSelectedClass(effectiveClass);
+        }
+      }
+      const td = await attendanceApi.getToday({ className: effectiveClass });
       setClasses(cls);
       setTodayData(td);
     } catch (err) {
@@ -106,7 +126,7 @@ export default function ScanPresensi() {
     } finally {
       setLoading(false);
     }
-  }, [selectedClass, showToast]);
+  }, [isGuru, selectedClass, showToast]);
 
   useEffect(() => {
     loadToday();
@@ -171,8 +191,16 @@ export default function ScanPresensi() {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: targetDevice
-            ? { deviceId: { exact: targetDevice }, width: { ideal: 1280 }, height: { ideal: 720 } }
-            : { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+            ? {
+                deviceId: { exact: targetDevice },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              }
+            : {
+                facingMode: "user",
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
           audio: false,
         });
         streamRef.current = stream;
@@ -183,13 +211,19 @@ export default function ScanPresensi() {
         setCameraOn(true);
         await refreshDevices();
       } catch (err) {
-        if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+        if (
+          err.name === "NotAllowedError" ||
+          err.name === "PermissionDeniedError"
+        ) {
           setCameraError({
             type: "permission",
             message:
               "Izin akses kamera ditolak oleh browser. Aktifkan izin kamera pada bilah alamat browser, lalu coba lagi.",
           });
-        } else if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+        } else if (
+          err.name === "NotFoundError" ||
+          err.name === "DevicesNotFoundError"
+        ) {
           setCameraError({
             type: "notfound",
             message:
@@ -204,7 +238,7 @@ export default function ScanPresensi() {
         setCameraOn(false);
       }
     },
-    [selectedDeviceId, refreshDevices]
+    [selectedDeviceId, refreshDevices],
   );
 
   // Tangkapan frame canvas JPEG quality 0.8 (orientasi normal, tidak dicerminkan)
@@ -225,7 +259,7 @@ export default function ScanPresensi() {
       canvas.toBlob(
         (blob) => resolve(blob || new Blob([], { type: "image/jpeg" })),
         "image/jpeg",
-        0.8
+        0.8,
       );
     });
   }, [cameraOn]);
@@ -239,7 +273,10 @@ export default function ScanPresensi() {
         const formData = new FormData();
         formData.append("frame", blob, `frame-${Date.now()}.jpg`);
 
-        const result = await attendanceApi.recognizeFace(formData, { simulatedNis });
+        const result = await attendanceApi.recognizeFace(formData, {
+          simulatedNis,
+          className: selectedClass,
+        });
         const nis = result.record.nis;
         const now = Date.now();
         const lastLoggedAt = cooldownMapRef.current.get(nis) || 0;
@@ -288,7 +325,7 @@ export default function ScanPresensi() {
         setScanningNow(false);
       }
     },
-    [scanningNow, captureFrameBlob, soundEnabled, showToast, loadToday]
+    [scanningNow, captureFrameBlob, selectedClass, soundEnabled, showToast, loadToday]
   );
 
   // Auto-scan periodik setiap 2.2 detik saat kamera & autoScan aktif
@@ -398,9 +435,12 @@ export default function ScanPresensi() {
               <ScanFace size={22} />
             </span>
             <div>
-              <p className="text-base font-bold">SIKECE Kiosk · MA Sirnamiskin</p>
+              <p className="text-base font-bold">
+                SIKECE Kiosk · MA Sirnamiskin
+              </p>
               <p className="text-xs text-white/70">
-                Arahkan wajah ke kamera untuk presensi otomatis · Jam masuk {settings?.jamMasuk || "07:00"} WIB
+                Arahkan wajah ke kamera untuk presensi otomatis · Jam masuk{" "}
+                {settings?.jamMasuk || "07:00"} WIB
               </p>
             </div>
           </div>
@@ -444,7 +484,7 @@ export default function ScanPresensi() {
                 onChange={(e) => setSelectedClass(e.target.value)}
                 className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-2 text-sm font-medium text-brand-dark shadow-sm outline-none focus:border-brand"
               >
-                <option value="Semua Kelas">Semua Kelas</option>
+                {!isGuru && <option value="Semua Kelas">Semua Kelas</option>}
                 {classes.map((c) => (
                   <option key={c.id} value={c.name}>
                     Kelas {c.name}
@@ -486,7 +526,8 @@ export default function ScanPresensi() {
               </h2>
               <p className="text-xs text-brand-dark/55">
                 {settings?.sessionLabel || "Sesi Pagi"} · Jam masuk{" "}
-                {settings?.jamMasuk || "07:00"} WIB (toleransi {settings?.toleransiMenit ?? 5} menit)
+                {settings?.jamMasuk || "07:00"} WIB (toleransi{" "}
+                {settings?.toleransiMenit ?? 5} menit)
               </p>
             </div>
 
@@ -512,7 +553,9 @@ export default function ScanPresensi() {
 
               <button
                 type="button"
-                aria-label={soundEnabled ? "Matikan suara beep" : "Aktifkan suara beep"}
+                aria-label={
+                  soundEnabled ? "Matikan suara beep" : "Aktifkan suara beep"
+                }
                 onClick={() => setSoundEnabled((v) => !v)}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-brand-dark hover:bg-brand-surface"
               >
@@ -548,9 +591,12 @@ export default function ScanPresensi() {
 
               {!cameraOn && !cameraError && (
                 <div className="mt-3 text-center">
-                  <p className="text-base font-semibold">Kamera Belum Diaktifkan</p>
+                  <p className="text-base font-semibold">
+                    Kamera Belum Diaktifkan
+                  </p>
                   <p className="text-xs text-white/60">
-                    Klik "Buka Kamera" atau gunakan tombol simulasi pindai wajah di bawah.
+                    Klik "Buka Kamera" atau gunakan tombol simulasi pindai wajah
+                    di bawah.
                   </p>
                 </div>
               )}
@@ -583,7 +629,9 @@ export default function ScanPresensi() {
                 <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-warn-bg text-warn-text">
                   <AlertTriangle size={24} />
                 </span>
-                <p className="mt-3 text-base font-bold">Akses Kamera Terkendala</p>
+                <p className="mt-3 text-base font-bold">
+                  Akses Kamera Terkendala
+                </p>
                 <p className="mt-1.5 max-w-md text-xs leading-relaxed text-white/75">
                   {cameraError.message}
                 </p>
@@ -614,7 +662,9 @@ export default function ScanPresensi() {
                 type="button"
                 onClick={() => (cameraOn ? stopCameraStream() : startCamera())}
                 className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors ${
-                  cameraOn ? "bg-red-600 hover:bg-red-700" : "bg-brand hover:bg-brand-dark"
+                  cameraOn
+                    ? "bg-red-600 hover:bg-red-700"
+                    : "bg-brand hover:bg-brand-dark"
                 }`}
               >
                 {cameraOn ? <VideoOff size={16} /> : <Camera size={16} />}
@@ -656,7 +706,8 @@ export default function ScanPresensi() {
 
           <p className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-3.5 text-xs text-brand-dark/50">
             <ShieldCheck size={14} className="shrink-0 text-brand" />
-            Frame JPEG (quality 0.8) dikirim dengan orientasi normal ke layanan InsightFace dengan jeda anti-duplikasi 5 detik per siswa.
+            Frame JPEG (quality 0.8) dikirim dengan orientasi normal ke layanan
+            InsightFace dengan jeda anti-duplikasi 5 detik per siswa.
           </p>
 
           {/* Kartu Konfirmasi Presensi Terakhir */}
@@ -671,7 +722,9 @@ export default function ScanPresensi() {
               <div className="flex items-center gap-3">
                 <span
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white ${
-                    latestScanRecord.status === "Terlambat" ? "bg-warn-text" : "bg-brand"
+                    latestScanRecord.status === "Terlambat"
+                      ? "bg-warn-text"
+                      : "bg-brand"
                   }`}
                 >
                   <CheckCircle2 size={20} />
@@ -684,8 +737,8 @@ export default function ScanPresensi() {
                     {latestScanRecord.name} berhasil tercatat
                   </p>
                   <p className="text-xs opacity-75">
-                    {latestScanRecord.nis} · Kelas {latestScanRecord.className} ·{" "}
-                    {latestScanRecord.method}
+                    {latestScanRecord.nis} · Kelas {latestScanRecord.className}{" "}
+                    · {latestScanRecord.method}
                     {latestScanRecord.confidence
                       ? ` · Akurasi ${Math.round(latestScanRecord.confidence * 100)}%`
                       : ""}
@@ -718,8 +771,12 @@ export default function ScanPresensi() {
                       {i + 1}
                     </span>
                     <div>
-                      <p className="text-xs font-bold text-brand-dark">{step.title}</p>
-                      <p className="mt-0.5 text-xs text-brand-dark/55">{step.desc}</p>
+                      <p className="text-xs font-bold text-brand-dark">
+                        {step.title}
+                      </p>
+                      <p className="mt-0.5 text-xs text-brand-dark/55">
+                        {step.desc}
+                      </p>
                     </div>
                   </div>
                 ))}
@@ -776,7 +833,9 @@ export default function ScanPresensi() {
           {/* Sudah Presensi */}
           <div className="rounded-xl border border-slate-200/80 bg-white shadow-sm">
             <div className="flex items-center justify-between rounded-t-xl bg-brand-light px-5 py-3.5">
-              <p className="text-sm font-bold text-brand-dark">Tercatat Hari Ini</p>
+              <p className="text-sm font-bold text-brand-dark">
+                Tercatat Hari Ini
+              </p>
               <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-brand-dark">
                 {attendedRecords.length} catatan
               </span>
@@ -839,7 +898,11 @@ export default function ScanPresensi() {
           </>
         }
       >
-        <form id="kiosk-pin-form" onSubmit={handleVerifyPinExit} className="space-y-3">
+        <form
+          id="kiosk-pin-form"
+          onSubmit={handleVerifyPinExit}
+          className="space-y-3"
+        >
           <input
             type="password"
             inputMode="numeric"
@@ -853,7 +916,9 @@ export default function ScanPresensi() {
             className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-center text-lg font-bold tracking-[0.4em] text-brand-dark outline-none focus:border-brand"
           />
           {pinError && (
-            <p className="text-center text-xs font-semibold text-red-600">{pinError}</p>
+            <p className="text-center text-xs font-semibold text-red-600">
+              {pinError}
+            </p>
           )}
         </form>
       </Modal>
@@ -885,7 +950,11 @@ export default function ScanPresensi() {
           </>
         }
       >
-        <form id="scan-manual-form" onSubmit={handleSaveManualFallback} className="space-y-4">
+        <form
+          id="scan-manual-form"
+          onSubmit={handleSaveManualFallback}
+          className="space-y-4"
+        >
           <div>
             <label
               htmlFor="manual-student-select"

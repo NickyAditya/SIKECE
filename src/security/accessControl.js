@@ -37,6 +37,7 @@ export const ROLE_PERMISSIONS = {
   ],
   [ROLES.GURU]: [
     "dashboard:view",
+    "scan:operate",
     "students:read",
     "attendance:read",
     "attendance:manual",
@@ -127,6 +128,7 @@ export function evaluateAccess(user, action, resource = {}, env = {}) {
   const attrs = resolveUserAttributes(user);
 
   // 3. ABAC Subject-Resource Scope Check (Wali Kelas / Guru)
+  // Berlaku untuk semua aksi bertarget kelas, termasuk scan:operate, students:read, attendance:manual, dll.
   if (
     user.role === ROLES.GURU &&
     resource?.className &&
@@ -134,10 +136,14 @@ export function evaluateAccess(user, action, resource = {}, env = {}) {
     !attrs.assignedClasses.includes("*") &&
     !attrs.assignedClasses.includes(resource.className)
   ) {
+    const prefix =
+      action === "scan:operate"
+        ? "Pemindaian wajah lintas kelas ditolak (ABAC)"
+        : "Akses lintas kelas ditolak (ABAC)";
     return {
       allowed: false,
       ruleType: "ABAC",
-      reason: `Akses lintas kelas ditolak (ABAC): ${user.name} hanya diizinkan mengakses kelas [${attrs.assignedClasses.join(", ")}], bukan "${resource.className}".`,
+      reason: `${prefix}: ${user.name} hanya diizinkan mengakses kelas [${attrs.assignedClasses.join(", ")}], bukan "${resource.className}".`,
     };
   }
 

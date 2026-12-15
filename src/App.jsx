@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route } from "react-router-dom";
 import ErrorBoundary from "./components/ui/ErrorBoundary";
-import { ProtectedRoute, useAuth } from "./context/AuthContext";
+import { ProtectedRoute } from "./context/AuthContext";
 
 import LoginAdmin from "./pages/LoginAdmin";
 import OAuthAuthorize from "./pages/OAuthAuthorize";
@@ -34,19 +34,6 @@ function PageLoader() {
   );
 }
 
-/**
- * Pengarah cerdas untuk rute root "/":
- * - Guru -> otomatis diarahkan ke /dashboard (tidak memicu 403)
- * - Admin -> menampilkan layar ScanPresensi
- */
-function RoleBasedIndex() {
-  const { user } = useAuth();
-  if (user?.role === "Guru") {
-    return <Navigate to="/dashboard" replace />;
-  }
-  return <ScanPresensi />;
-}
-
 export default function App() {
   return (
     <ErrorBoundary>
@@ -62,14 +49,14 @@ export default function App() {
             path="/"
             element={
               <ProtectedRoute allowedRoles={["Admin", "Guru"]}>
-                <RoleBasedIndex />
+                <ScanPresensi />
               </ProtectedRoute>
             }
           />
           <Route
             path="/scan"
             element={
-              <ProtectedRoute allowedRoles={["Admin"]}>
+              <ProtectedRoute allowedRoles={["Admin", "Guru"]}>
                 <ScanPresensi />
               </ProtectedRoute>
             }

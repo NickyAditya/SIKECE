@@ -63,20 +63,27 @@ const GURU_GUIDE_SECTIONS = [
   },
   {
     step: "02",
+    icon: ScanFace,
+    title: "Pemindaian Wajah Murid Kelas Ampuan",
+    desc: "Buka menu Scan Presensi untuk mengaktifkan kamera Face Recognition, menjalankan Auto-Scan, Simulasi Scan, atau Catat Manual darurat khusus murid di kelas ampuan Anda.",
+    link: { to: "/scan", label: "Buka Scan Presensi" },
+  },
+  {
+    step: "03",
     icon: Users,
     title: "Cek Daftar Murid & Riwayat Individu",
     desc: "Buka menu Daftar Murid untuk mencari siswa di kelas Anda, memeriksa status dataset wajah, melihat riwayat presensi individu, atau mengunduh daftar siswa ke file CSV.",
     link: { to: "/daftar-murid", label: "Buka Daftar Murid" },
   },
   {
-    step: "03",
+    step: "04",
     icon: ClipboardEdit,
     title: "Catat Izin, Sakit, atau Koreksi Kehadiran Manual",
     desc: "Apabila siswa kelas Anda membawa surat izin/sakit atau berhalangan hadir, perbarui status presensinya melalui aksi cepat di Dashboard atau menu Riwayat Harian.",
     link: { to: "/history-presensi", label: "Buka Riwayat Harian" },
   },
   {
-    step: "04",
+    step: "05",
     icon: FileBarChart2,
     title: "Unduh Rekap CSV & Cetak Laporan PDF Resmi",
     desc: "Buka menu Rekap Laporan untuk melihat rekapitulasi bulanan atau semester kelas Anda, memantau kedisiplinan siswa, mengekspor CSV, dan mencetak PDF berkop resmi MA Sirnamiskin.",
@@ -118,7 +125,7 @@ export default function PanduanOperasional() {
             <p className="mt-1 text-xs leading-relaxed text-brand-dark/80">
               {isAdmin
                 ? "Letakkan kamera setinggi wajah siswa dengan sumber cahaya di depan wajah (hindari membelakangi jendela terang). Jarak ideal pemindaian adalah 50–90 cm dari lensa kamera. Sistem otomatis menerapkan jeda 5 detik anti-duplikasi untuk setiap siswa."
-                : "Akun Guru menampilkan data siswa, riwayat harian, dan rekap laporan secara otomatis sesuai kelas ampuan Anda. Jika terdapat perubahan biodata murid atau pembaruan foto dataset wajah, silakan hubungi Admin Tata Usaha."}
+                : "Akun Guru dapat memindai wajah murid, melihat data siswa, riwayat harian, dan rekap laporan secara otomatis terbatas pada kelas ampuan Anda. Jika terdapat perubahan biodata murid atau pembaruan foto dataset wajah, silakan hubungi Admin Tata Usaha."}
             </p>
           </div>
         </div>
@@ -171,7 +178,11 @@ export default function PanduanOperasional() {
               </span>
               <h3 className="mt-3 text-base font-bold">Keamanan Mode Kiosk</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-white/75">
-                Mode Fullscreen Kiosk melindungi menu administrasi saat perangkat diletakkan di meja piket atau gerbang madrasah. PIN default adalah <strong className="text-brand-light">1234</strong> dan dapat diubah sewaktu-waktu di halaman Pengaturan Sistem.
+                Mode Fullscreen Kiosk melindungi menu administrasi saat
+                perangkat diletakkan di meja piket atau gerbang madrasah. PIN
+                default adalah{" "}
+                <strong className="text-brand-light">1234</strong> dan dapat
+                diubah sewaktu-waktu di halaman Pengaturan Sistem.
               </p>
             </div>
             <div className="mt-4 border-t border-white/10 pt-3">
@@ -192,7 +203,9 @@ export default function PanduanOperasional() {
               </span>
               <h3 className="mt-3 text-base font-bold">Keamanan Akun Guru</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-white/75">
-                Pastikan Anda keluar (Logout) setelah selesai menggunakan perangkat bersama di ruang guru, dan ubah kata sandi secara berkala melalui halaman Profil Saya.
+                Pastikan Anda keluar (Logout) setelah selesai menggunakan
+                perangkat bersama di ruang guru, dan ubah kata sandi secara
+                berkala melalui halaman Profil Saya.
               </p>
             </div>
             <div className="mt-4 border-t border-white/10 pt-3">
