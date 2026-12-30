@@ -11,7 +11,7 @@ import { isSupabaseConfigured, supabase } from "../services/supabaseClient";
 import { getCurrentTimeWIB, getTodayISO } from "../utils/attendanceUtils";
 import { sha256Hex } from "./crypto";
 
-const STORAGE_PREFIX = "sikece_admin_v1_";
+const STORAGE_PREFIX = "sikece_live_v2_";
 const CHAIN_STORAGE_KEY = `${STORAGE_PREFIX}audit_logs_chain`;
 const USER_KEY = `${STORAGE_PREFIX}current_user`;
 export const GENESIS_HASH = "0000000000000000000000000000000000000000000000000000000000000000";

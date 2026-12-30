@@ -35,12 +35,10 @@ import {
   resetLoginRateLimit,
 } from "../security/rateLimit";
 import { isSupabaseConfigured, supabase } from "./supabaseClient";
+import { DEFAULT_GEOFENCE, evaluateGeofence } from "../utils/geoUtils";
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(
-  /\/$/,
-  "",
-);
-const STORAGE_PREFIX = "sikece_admin_v1_";
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api").replace(/\/$/, "");
+const STORAGE_PREFIX = "sikece_live_v2_";
 const TOKEN_KEY = `${STORAGE_PREFIX}token`;
 const ID_TOKEN_KEY = `${STORAGE_PREFIX}id_token`;
 const AUTH_METHOD_KEY = `${STORAGE_PREFIX}auth_method`;
@@ -199,9 +197,10 @@ async function readUsersFromStoreOrDb() {
 
 async function readDecryptedSettings() {
   const raw = readStore("settings", initialSettings);
+  const merged = { ...initialSettings, ...DEFAULT_GEOFENCE, ...(raw || {}) };
   return {
-    ...raw,
-    kioskPin: await decryptAESGCM(raw.kioskPin || ""),
+    ...merged,
+    kioskPin: await decryptAESGCM(merged.kioskPin || ""),
   };
 }
 
@@ -253,7 +252,7 @@ async function requestWithFallback(endpoint, options = {}, mockFn) {
       };
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
       const response = await fetch(`${API_BASE_URL}${endpoint}`, {
         ...options,
@@ -269,7 +268,9 @@ async function requestWithFallback(endpoint, options = {}, mockFn) {
             "Sesi login Anda telah berakhir. Silakan masuk kembali.",
           );
         }
-        throw new Error("Sesi tidak valid (401 Unauthorized).");
+        const authErr = new Error("Sesi tidak valid (401 Unauthorized).");
+        authErr.isApiError = true;
+        throw authErr;
       }
 
       if (response.ok) {
@@ -289,8 +290,8 @@ async function requestWithFallback(endpoint, options = {}, mockFn) {
         const errBody = await response.json().catch(() => ({}));
         throw new Error(
           errBody.detail ||
-            errBody.message ||
-            `Permintaan ditolak (${response.status})`,
+          errBody.message ||
+          `Permintaan ditolak (${response.status})`,
         );
       }
     } catch (err) {
@@ -339,10 +340,9 @@ export const authApi = {
           const fail = recordLoginFailure();
           await appendAudit(
             "Login Gagal",
-            `Percobaan login dengan identifier tidak dikenal "${identifier}" (${
-              fail.locked
-                ? "Lockout 60 detik"
-                : `sisa ${fail.remainingAttempts}x`
+            `Percobaan login dengan identifier tidak dikenal "${identifier}" (${fail.locked
+              ? "Lockout 60 detik"
+              : `sisa ${fail.remainingAttempts}x`
             }).`,
             {
               resource: "auth:login",
@@ -379,10 +379,9 @@ export const authApi = {
           const fail = recordLoginFailure();
           await appendAudit(
             "Login Gagal (Password Salah)",
-            `Kata sandi salah untuk akun ${found.username} (${
-              fail.locked
-                ? "Lockout 60 detik"
-                : `sisa ${fail.remainingAttempts}x`
+            `Kata sandi salah untuk akun ${found.username} (${fail.locked
+              ? "Lockout 60 detik"
+              : `sisa ${fail.remainingAttempts}x`
             }).`,
             {
               resource: "auth:login",
@@ -503,12 +502,12 @@ export const authApi = {
         const updatedUsers = users.map((u) =>
           u.id === current.id
             ? {
-                ...u,
-                name: payload.name ?? u.name,
-                email: payload.email ?? u.email,
-                position: payload.position ?? u.position,
-                nip: payload.nip ?? u.nip,
-              }
+              ...u,
+              name: payload.name ?? u.name,
+              email: payload.email ?? u.email,
+              position: payload.position ?? u.position,
+              nip: payload.nip ?? u.nip,
+            }
             : u,
         );
         writeStore("users", updatedUsers);
@@ -634,128 +633,79 @@ export const attendanceApi = {
     );
   },
 
-  async recognizeFace(formData, { simulatedNis = null, className = null } = {}) {
-    return requestWithFallback(
-      "/attendance/recognize",
-      { method: "POST", body: formData },
-      async () => {
-        const currentUser = getStoredUser();
+  async recognizeFace(formData, { gpsCoords = null } = {}) {
+    const currentUser = getStoredUser();
+
+    if (currentUser?.role === "Guru") {
+      const cfg = await settingsApi.getSettings().catch(() => DEFAULT_GEOFENCE);
+      const enforce =
+        cfg?.enforceGeofenceForGuru !== undefined
+          ? Boolean(cfg.enforceGeofenceForGuru)
+          : true;
+
+      if (enforce) {
+        if (!gpsCoords || gpsCoords.lat === undefined || gpsCoords.lng === undefined) {
+          await enforceAccessOrThrow(
+            currentUser,
+            "scan:operate",
+            {},
+            { geofenceChecked: true, withinGeofence: false, distanceMeters: null, radiusMeters: cfg?.geofenceRadiusMeters || 400 }
+          );
+        }
+        const geo = evaluateGeofence(gpsCoords, cfg);
         await enforceAccessOrThrow(
           currentUser,
           "scan:operate",
-          className && className !== "Semua Kelas" ? { className } : {}
-        );
-
-        const today = getTodayISO(0);
-        const allStudents = await readDecryptedStudents();
-        const scopedStudents = filterByAbacScope(currentUser, allStudents, "className");
-        const classScopedStudents =
-          className && className !== "Semua Kelas"
-            ? scopedStudents.filter((s) => s.className === className)
-            : scopedStudents;
-        const allRecords = readStore(
-          "attendance",
-          buildInitialAttendanceRecords,
-        );
-        const settings = await readDecryptedSettings();
-
-        const todayNis = new Set(
-          allRecords.filter((r) => r.date === today).map((r) => r.nis),
-        );
-
-        let matched = null;
-        if (simulatedNis) {
-          const inScope = scopedStudents.find((s) => s.nis === simulatedNis);
-          if (!inScope) {
-            const outOfScope = allStudents.find((s) => s.nis === simulatedNis);
-            if (outOfScope) {
-              await enforceAccessOrThrow(currentUser, "scan:operate", {
-                className: outOfScope.className,
-              });
-            }
-            throw new Error(
-              "Akses ditolak (ABAC): murid tidak berada dalam cakupan kelas ampuan Anda."
-            );
+          {},
+          {
+            geofenceChecked: true,
+            withinGeofence: geo.withinGeofence,
+            distanceMeters: geo.distanceMeters,
+            radiusMeters: geo.radiusMeters,
           }
-          if (
-            className &&
-            className !== "Semua Kelas" &&
-            inScope.className !== className
-          ) {
-            throw new Error(
-              `Murid ${inScope.name} bukan anggota kelas ${className}.`
-            );
-          }
-          matched = inScope;
-        } else {
-          const candidates = classScopedStudents.filter(
-            (s) =>
-              s.active !== false &&
-              s.faceStatus === "registered" &&
-              !todayNis.has(s.nis),
-          );
-          if (candidates.length > 0) {
-            matched = candidates[0];
-          } else {
-            const fallbackWaiting = classScopedStudents.filter(
-              (s) => s.active !== false && !todayNis.has(s.nis),
-            );
-            matched =
-              fallbackWaiting[0] ||
-              classScopedStudents.find((s) => s.faceStatus === "registered") ||
-              classScopedStudents[0];
-          }
-        }
-
-        if (!matched) {
-          throw new Error("Wajah tidak dikenali di basis data murid pada cakupan kelas ini.");
-        }
-
-        await enforceAccessOrThrow(currentUser, "scan:operate", {
-          className: matched.className,
-        });
-
-        const existingToday = allRecords.find(
-          (r) => r.date === today && r.nis === matched.nis,
         );
-        if (existingToday) {
-          return {
-            duplicate: true,
-            record: existingToday,
-            student: matched,
-            confidence: existingToday.confidence || 0.95,
-          };
-        }
+      }
+      formData.append("role", "Guru");
+      if (gpsCoords?.lat !== undefined && gpsCoords?.lng !== undefined) {
+        formData.append("lat", String(gpsCoords.lat));
+        formData.append("lng", String(gpsCoords.lng));
+      }
+    } else {
+      await enforceAccessOrThrow(currentUser, "scan:operate");
+      formData.append("role", currentUser?.role || "Admin");
+    }
 
-        const scanTime = getCurrentTimeWIB();
-        const status = computeAttendanceStatus(
-          scanTime,
-          settings.jamMasuk,
-          settings.toleransiMenit,
-        );
-        const confidence = Number((0.93 + Math.random() * 0.05).toFixed(2));
-        const newRecord = {
-          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          nis: matched.nis,
-          name: matched.name,
-          className: matched.className,
-          date: today,
-          time: scanTime,
-          method: "Face Recognition",
-          status,
-          note: "",
-          confidence,
-        };
+    const token = getStoredToken();
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-        writeStore("attendance", [newRecord, ...allRecords]);
-        return {
-          duplicate: false,
-          record: newRecord,
-          student: matched,
-          confidence,
-        };
-      },
+    let response;
+    try {
+      response = await fetch(`${API_BASE_URL}/attendance/recognize`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: formData,
+        signal: controller.signal,
+      });
+    } catch {
+      clearTimeout(timeoutId);
+      throw new Error(
+        `Backend AI FastAPI (${API_BASE_URL}) belum aktif. Jalankan server Python di folder sikece-backend terlebih dahulu.`
+      );
+    }
+    clearTimeout(timeoutId);
+
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload.detail || payload.message || `Gagal memindai wajah (${response.status}).`);
+    }
+
+    await appendAudit(
+      "Scan Presensi Face Recognition",
+      `${payload.record?.name || "-"} (${payload.record?.nis || "-"}) terdeteksi dengan skor ${payload.confidence ?? "-"}.`,
+      { resource: `attendance:${payload.record?.className || "XI-IPA"}` }
     );
+    return payload;
   },
 
   async recordManual({ nis, date, time, status, note = "" }) {
@@ -824,8 +774,7 @@ export const attendanceApi = {
         writeStore("attendance", nextRecords);
         await appendAudit(
           "Koreksi Presensi Manual",
-          `Mencatat/mengubah presensi ${student.name} (${student.nis}) pada ${targetDate} menjadi ${computedStatus}${
-            note ? ` (${note})` : ""
+          `Mencatat/mengubah presensi ${student.name} (${student.nis}) pada ${targetDate} menjadi ${computedStatus}${note ? ` (${note})` : ""
           }.`,
           { resource: `attendance:${student.className}` },
         );
@@ -975,778 +924,837 @@ export const attendanceApi = {
   },
 
   async getDashboardOverview() {
-    return requestWithFallback(
-      "/attendance/today",
-      { method: "GET" },
-      async () => {
-        const currentUser = getStoredUser();
-        const today = getTodayISO(0);
-        const students = filterByAbacScope(
-          currentUser,
-          await readDecryptedStudents(),
-          "className",
-        );
-        const allRecords = filterByAbacScope(
-          currentUser,
-          readStore("attendance", buildInitialAttendanceRecords),
-          "className",
-        );
-        const settings = await readDecryptedSettings();
-        const classes = filterByAbacScope(
-          currentUser,
-          readStore("classes", initialClasses),
-          "name",
-        );
+    return requestWithFallback("/attendance/overview", { method: "GET" }, async () => {
+      const currentUser = getStoredUser();
+      const today = getTodayISO(0);
+      const students = filterByAbacScope(currentUser, await readDecryptedStudents(), "className");
+      const allRecords = filterByAbacScope(
+        currentUser,
+        readStore("attendance", buildInitialAttendanceRecords),
+        "className"
+      );
+      const settings = await readDecryptedSettings();
+      const classes = filterByAbacScope(currentUser, readStore("classes", initialClasses), "name");
 
-        const todayRecords = allRecords
-          .filter((r) => r.date === today)
-          .sort((a, b) => (a.time < b.time ? 1 : -1));
-        const summary = getAttendanceSummary(students, todayRecords);
-        const recordedNis = new Set(todayRecords.map((r) => r.nis));
-        const waitingStudents = students.filter(
-          (s) => s.active !== false && !recordedNis.has(s.nis),
+      const todayRecords = allRecords
+        .filter((r) => r.date === today)
+        .sort((a, b) => (a.time < b.time ? 1 : -1));
+      const summary = getAttendanceSummary(students, todayRecords);
+      const recordedNis = new Set(todayRecords.map((r) => r.nis));
+      const waitingStudents = students.filter(
+        (s) => s.active !== false && !recordedNis.has(s.nis)
+      );
+
+      const classSummaries = classes.map((cls) => {
+        const classStudents = students.filter(
+          (s) => s.active !== false && s.className === cls.name,
         );
-
-        const classSummaries = classes.map((cls) => {
-          const classStudents = students.filter(
-            (s) => s.active !== false && s.className === cls.name,
-          );
-          const classNis = new Set(classStudents.map((s) => s.nis));
-          const classTodayRecords = todayRecords.filter((r) =>
-            classNis.has(r.nis),
-          );
-          const clsSummary = getAttendanceSummary(
-            classStudents,
-            classTodayRecords,
-          );
-          return {
-            id: cls.id,
-            className: cls.name,
-            homeroomTeacher: cls.homeroomTeacher || "—",
-            total: clsSummary.total,
-            attended: clsSummary.attended,
-            onTime: clsSummary.onTime,
-            late: clsSummary.late,
-            absentExcused: clsSummary.izin + clsSummary.sakit + clsSummary.alpa,
-            izin: clsSummary.izin,
-            sakit: clsSummary.sakit,
-            alpa: clsSummary.alpa,
-            pending: clsSummary.pending,
-            rate: clsSummary.rate,
-          };
-        });
-
-        const unregisteredFaceCount = students.filter(
-          (s) => s.faceStatus !== "registered",
-        ).length;
-
+        const classNis = new Set(classStudents.map((s) => s.nis));
+        const classTodayRecords = todayRecords.filter((r) =>
+          classNis.has(r.nis),
+        );
+        const clsSummary = getAttendanceSummary(
+          classStudents,
+          classTodayRecords,
+        );
         return {
-          date: today,
-          settings,
-          summary,
-          classes,
-          classSummaries,
-          todayRecords,
-          waitingStudents,
-          unregisteredFaceCount,
+          id: cls.id,
+          className: cls.name,
+          homeroomTeacher: cls.homeroomTeacher || "—",
+          total: clsSummary.total,
+          attended: clsSummary.attended,
+          onTime: clsSummary.onTime,
+          late: clsSummary.late,
+          absentExcused: clsSummary.izin + clsSummary.sakit + clsSummary.alpa,
+          izin: clsSummary.izin,
+          sakit: clsSummary.sakit,
+          alpa: clsSummary.alpa,
+          pending: clsSummary.pending,
+          rate: clsSummary.rate,
         };
-      },
-    );
+      });
+
+      const unregisteredFaceCount = students.filter(
+        (s) => s.faceStatus !== "registered",
+      ).length;
+
+      return {
+        date: today,
+        settings,
+        summary,
+        classes,
+        classSummaries,
+        todayRecords,
+        waitingStudents,
+        unregisteredFaceCount,
+      };
+    });
   },
 };
 
-// ============================================================================
-// 3. Data Master Murid & Kelas
-// ============================================================================
-export const studentsApi = {
-  async getAll() {
-    return requestWithFallback("/students", { method: "GET" }, async () => {
-      const currentUser = getStoredUser();
-      const students = await readDecryptedStudents();
-      return filterByAbacScope(currentUser, students, "className");
-    });
-  },
-
-  async getByNis(nis) {
-    return requestWithFallback(
-      `/students/${encodeURIComponent(nis)}`,
-      { method: "GET" },
-      async () => {
+  // ============================================================================
+  // 3. Data Master Murid & Kelas
+  // ============================================================================
+  export const studentsApi = {
+    async getAll() {
+      return requestWithFallback("/students", { method: "GET" }, async () => {
         const currentUser = getStoredUser();
         const students = await readDecryptedStudents();
-        const found = students.find((s) => s.nis === nis);
-        if (!found) throw new Error(`Murid dengan NIS ${nis} tidak ditemukan.`);
-        await enforceAccessOrThrow(currentUser, "students:read", {
-          className: found.className,
-        });
-        return found;
-      },
-    );
-  },
+        return filterByAbacScope(currentUser, students, "className");
+      });
+    },
 
-  async create(payload) {
-    return requestWithFallback(
-      "/students",
-      { method: "POST", body: JSON.stringify(payload) },
-      async () => {
-        const currentUser = getStoredUser();
-        const targetClass = payload.className || "X-A";
-        await enforceAccessOrThrow(currentUser, "students:write", {
-          className: targetClass,
-        });
-
-        const students = await readDecryptedStudents();
-        const cleanNis = (payload.nis || "").trim();
-        if (!cleanNis) throw new Error("NIS wajib diisi.");
-        if (students.some((s) => s.nis === cleanNis)) {
-          throw new Error(`NIS ${cleanNis} sudah terdaftar.`);
-        }
-        const newStudent = {
-          nis: cleanNis,
-          name: (payload.name || "").trim(),
-          gender: payload.gender || "L",
-          className: targetClass,
-          active: payload.active !== false,
-          faceStatus: "unregistered",
-          faceSamples: { front: null, left: null, right: null },
-          faceUpdatedAt: null,
-          parentPhone: (payload.parentPhone || "").trim(),
-        };
-        await writeEncryptedStudents([newStudent, ...students]);
-        if (isSupabaseConfigured()) {
-          const encPhone = await encryptAESGCM(newStudent.parentPhone || "");
-          await supabase.from("students").upsert({
-            nis: newStudent.nis,
-            name: newStudent.name,
-            gender: newStudent.gender,
-            class_name: newStudent.className,
-            active: newStudent.active,
-            face_status: newStudent.faceStatus,
-            face_updated_at: newStudent.faceUpdatedAt,
-            parent_phone: encPhone,
+    async getByNis(nis) {
+      return requestWithFallback(
+        `/students/${encodeURIComponent(nis)}`,
+        { method: "GET" },
+        async () => {
+          const currentUser = getStoredUser();
+          const students = await readDecryptedStudents();
+          const found = students.find((s) => s.nis === nis);
+          if (!found) throw new Error(`Murid dengan NIS ${nis} tidak ditemukan.`);
+          await enforceAccessOrThrow(currentUser, "students:read", {
+            className: found.className,
           });
-        }
-        await appendAudit(
-          "Tambah Data Murid",
-          `Menambahkan murid baru ${newStudent.name} (${newStudent.nis}) ke kelas ${newStudent.className}.`,
-          { resource: `students:${newStudent.className}` },
-        );
-        return newStudent;
-      },
-    );
-  },
+          return found;
+        },
+      );
+    },
 
-  async update(nis, payload) {
-    return requestWithFallback(
-      `/students/${encodeURIComponent(nis)}`,
-      { method: "PUT", body: JSON.stringify(payload) },
-      async () => {
-        const currentUser = getStoredUser();
-        const students = await readDecryptedStudents();
-        const idx = students.findIndex((s) => s.nis === nis);
-        if (idx === -1) throw new Error("Data murid tidak ditemukan.");
+    async create(payload) {
+      return requestWithFallback(
+        "/students",
+        { method: "POST", body: JSON.stringify(payload) },
+        async () => {
+          const currentUser = getStoredUser();
+          const targetClass = payload.className || "X-A";
+          await enforceAccessOrThrow(currentUser, "students:write", {
+            className: targetClass,
+          });
 
-        await enforceAccessOrThrow(currentUser, "students:write", {
-          className: students[idx].className,
-        });
-
-        const updated = {
-          ...students[idx],
-          name:
-            payload.name !== undefined
-              ? payload.name.trim()
-              : students[idx].name,
-          gender: payload.gender ?? students[idx].gender,
-          className: payload.className ?? students[idx].className,
-          active:
-            payload.active !== undefined
-              ? payload.active
-              : students[idx].active,
-          parentPhone:
-            payload.parentPhone !== undefined
-              ? payload.parentPhone.trim()
-              : students[idx].parentPhone,
-        };
-
-        const next = [...students];
-        next[idx] = updated;
-        await writeEncryptedStudents(next);
-        if (isSupabaseConfigured()) {
-          const encPhone = await encryptAESGCM(updated.parentPhone || "");
-          await supabase
-            .from("students")
-            .update({
-              name: updated.name,
-              gender: updated.gender,
-              class_name: updated.className,
-              active: updated.active,
-              parent_phone: encPhone,
-            })
-            .eq("nis", nis);
-        }
-
-        const records = readStore("attendance", buildInitialAttendanceRecords);
-        const syncedRecords = records.map((r) =>
-          r.nis === nis
-            ? { ...r, name: updated.name, className: updated.className }
-            : r,
-        );
-        writeStore("attendance", syncedRecords);
-
-        await appendAudit(
-          "Pembaruan Data Murid",
-          `Memperbarui biodata murid ${updated.name} (${updated.nis}, kelas ${updated.className}).`,
-          { resource: `students:${updated.className}` },
-        );
-        return updated;
-      },
-    );
-  },
-
-  async remove(nis) {
-    return requestWithFallback(
-      `/students/${encodeURIComponent(nis)}`,
-      { method: "DELETE" },
-      async () => {
-        const currentUser = getStoredUser();
-        const students = await readDecryptedStudents();
-        const target = students.find((s) => s.nis === nis);
-        if (!target) throw new Error("Data murid tidak ditemukan.");
-        await enforceAccessOrThrow(currentUser, "students:delete", {
-          className: target.className,
-        });
-
-        await writeEncryptedStudents(students.filter((s) => s.nis !== nis));
-        if (isSupabaseConfigured()) {
-          await supabase.from("students").delete().eq("nis", nis);
-        }
-        await appendAudit(
-          "Hapus Data Murid",
-          `Menghapus data murid ${target.name} (${target.nis}) dari kelas ${target.className}.`,
-          { resource: `students:${target.className}`, severity: "WARN" },
-        );
-        return { success: true };
-      },
-    );
-  },
-
-  async uploadFaces(nis, faceSamples) {
-    const formData = new FormData();
-    formData.append("samples", JSON.stringify(faceSamples));
-    return requestWithFallback(
-      `/students/${encodeURIComponent(nis)}/faces`,
-      { method: "POST", body: formData },
-      async () => {
-        const currentUser = getStoredUser();
-        const students = await readDecryptedStudents();
-        const idx = students.findIndex((s) => s.nis === nis);
-        if (idx === -1) throw new Error("Data murid tidak ditemukan.");
-
-        await enforceAccessOrThrow(currentUser, "students:faces", {
-          className: students[idx].className,
-        });
-
-        const mergedSamples = {
-          front: faceSamples.front ?? students[idx].faceSamples?.front ?? null,
-          left: faceSamples.left ?? students[idx].faceSamples?.left ?? null,
-          right: faceSamples.right ?? students[idx].faceSamples?.right ?? null,
-        };
-        const faceStatus = computeFaceStatus(mergedSamples);
-        const updated = {
-          ...students[idx],
-          faceSamples: mergedSamples,
-          faceStatus,
-          faceUpdatedAt: getTodayISO(0),
-        };
-        const next = [...students];
-        next[idx] = updated;
-        await writeEncryptedStudents(next);
-        if (isSupabaseConfigured()) {
-          const encPhone = await encryptAESGCM(updated.parentPhone || "");
-          await supabase
-            .from("students")
-            .update({
-              name: updated.name,
-              gender: updated.gender,
-              class_name: updated.className,
-              active: updated.active,
-              parent_phone: encPhone,
-            })
-            .eq("nis", nis);
-        }
-
-        const poseCount = [
-          mergedSamples.front,
-          mergedSamples.left,
-          mergedSamples.right,
-        ].filter(Boolean).length;
-        await appendAudit(
-          "Registrasi Dataset Wajah",
-          `Menyimpan ${poseCount}/3 sampel wajah untuk ${updated.name} (${updated.nis}).`,
-          { resource: `students:${updated.className}` },
-        );
-        return updated;
-      },
-    );
-  },
-
-  async importBulk(validRows) {
-    return requestWithFallback(
-      "/students/import",
-      { method: "POST", body: JSON.stringify({ students: validRows }) },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "students:import");
-
-        const students = await readDecryptedStudents();
-        const existingNis = new Set(students.map((s) => s.nis));
-        const inserted = [];
-
-        validRows.forEach((row) => {
-          const nis = String(row.nis).trim();
-          if (!nis || existingNis.has(nis)) return;
-          existingNis.add(nis);
-          inserted.push({
-            nis,
-            name: String(row.name).trim(),
-            gender: row.gender === "P" ? "P" : "L",
-            className: String(row.className).trim(),
-            active: true,
+          const students = await readDecryptedStudents();
+          const cleanNis = (payload.nis || "").trim();
+          if (!cleanNis) throw new Error("NIS wajib diisi.");
+          if (students.some((s) => s.nis === cleanNis)) {
+            throw new Error(`NIS ${cleanNis} sudah terdaftar.`);
+          }
+          const newStudent = {
+            nis: cleanNis,
+            name: (payload.name || "").trim(),
+            gender: payload.gender || "L",
+            className: targetClass,
+            active: payload.active !== false,
             faceStatus: "unregistered",
             faceSamples: { front: null, left: null, right: null },
             faceUpdatedAt: null,
-            parentPhone: String(row.parentPhone || "").trim(),
-          });
-        });
-
-        await writeEncryptedStudents([...inserted, ...students]);
-        await appendAudit(
-          "Import Murid Massal",
-          `Berhasil mengimpor ${inserted.length} data murid baru dari file CSV.`,
-          { resource: "students:import" },
-        );
-        return { importedCount: inserted.length, students: inserted };
-      },
-    );
-  },
-};
-
-export const classesApi = {
-  async getAll() {
-    return requestWithFallback("/classes", { method: "GET" }, () => {
-      const currentUser = getStoredUser();
-      const classes = readStore("classes", initialClasses);
-      return filterByAbacScope(currentUser, classes, "name");
-    });
-  },
-
-  async create(payload) {
-    return requestWithFallback(
-      "/classes",
-      { method: "POST", body: JSON.stringify(payload) },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "classes:write");
-
-        const classes = readStore("classes", initialClasses);
-        const cleanName = (payload.name || "").trim();
-        if (!cleanName) throw new Error("Nama kelas wajib diisi.");
-        if (
-          classes.some((c) => c.name.toLowerCase() === cleanName.toLowerCase())
-        ) {
-          throw new Error(`Kelas ${cleanName} sudah terdaftar.`);
-        }
-        const created = {
-          id: `cls-${Date.now()}`,
-          name: cleanName,
-          grade: payload.grade || "X",
-          homeroomTeacher: (payload.homeroomTeacher || "").trim(),
-          academicYear: (payload.academicYear || "2026/2027").trim(),
-          semester: payload.semester || "Ganjil",
-        };
-        writeStore("classes", [...classes, created]);
-        await appendAudit(
-          "Tambah Kelas",
-          `Menambahkan rombongan belajar ${created.name} (${created.academicYear}).`,
-          { resource: `classes:${created.name}` },
-        );
-        return created;
-      },
-    );
-  },
-
-  async update(id, payload) {
-    return requestWithFallback(
-      `/classes/${encodeURIComponent(id)}`,
-      { method: "PUT", body: JSON.stringify(payload) },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "classes:write");
-
-        const classes = readStore("classes", initialClasses);
-        const idx = classes.findIndex((c) => c.id === id);
-        if (idx === -1) throw new Error("Data kelas tidak ditemukan.");
-        const oldName = classes[idx].name;
-        const updated = {
-          ...classes[idx],
-          name: (payload.name || oldName).trim(),
-          grade: payload.grade ?? classes[idx].grade,
-          homeroomTeacher:
-            payload.homeroomTeacher !== undefined
-              ? payload.homeroomTeacher.trim()
-              : classes[idx].homeroomTeacher,
-          academicYear: payload.academicYear ?? classes[idx].academicYear,
-          semester: payload.semester ?? classes[idx].semester,
-        };
-        const next = [...classes];
-        next[idx] = updated;
-        writeStore("classes", next);
-
-        if (oldName !== updated.name) {
-          const students = await readDecryptedStudents();
-          await writeEncryptedStudents(
-            students.map((s) =>
-              s.className === oldName ? { ...s, className: updated.name } : s,
-            ),
-          );
-          const records = readStore(
-            "attendance",
-            buildInitialAttendanceRecords,
-          );
-          writeStore(
-            "attendance",
-            records.map((r) =>
-              r.className === oldName ? { ...r, className: updated.name } : r,
-            ),
-          );
-        }
-
-        await appendAudit(
-          "Pembaruan Kelas",
-          `Memperbarui rombongan belajar ${updated.name}.`,
-          { resource: `classes:${updated.name}` },
-        );
-        return updated;
-      },
-    );
-  },
-
-  async remove(id) {
-    return requestWithFallback(
-      `/classes/${encodeURIComponent(id)}`,
-      { method: "DELETE" },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "classes:delete");
-
-        const classes = readStore("classes", initialClasses);
-        const target = classes.find((c) => c.id === id);
-        if (!target) throw new Error("Kelas tidak ditemukan.");
-        const students = await readDecryptedStudents();
-        const memberCount = students.filter(
-          (s) => s.className === target.name,
-        ).length;
-        if (memberCount > 0) {
-          throw new Error(
-            `Kelas ${target.name} masih memiliki ${memberCount} murid. Pindahkan murid terlebih dahulu sebelum menghapus.`,
-          );
-        }
-        writeStore(
-          "classes",
-          classes.filter((c) => c.id !== id),
-        );
-        await appendAudit("Hapus Kelas", `Menghapus kelas ${target.name}.`, {
-          resource: `classes:${target.name}`,
-          severity: "WARN",
-        });
-        return { success: true };
-      },
-    );
-  },
-};
-
-// ============================================================================
-// 4. Pengaturan, Libur, Pengguna, Audit Logs, Health Check
-// ============================================================================
-export const settingsApi = {
-  async getSettings() {
-    return requestWithFallback("/settings", { method: "GET" }, async () => {
-      return readDecryptedSettings();
-    });
-  },
-
-  async updateSettings(payload) {
-    return requestWithFallback(
-      "/settings",
-      { method: "PUT", body: JSON.stringify(payload) },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "settings:write");
-
-        const current = await readDecryptedSettings();
-        const updated = { ...current, ...payload };
-        await writeEncryptedSettings(updated);
-        await appendAudit(
-          "Pembaruan Pengaturan",
-          `Memperbarui aturan presensi: jam masuk ${updated.jamMasuk} WIB, toleransi ${updated.toleransiMenit} menit, sesi pulang ${
-            updated.enableCheckout ? "Aktif" : "Nonaktif"
-          }.`,
-          { resource: "settings:system" },
-        );
-        return updated;
-      },
-    );
-  },
-
-  async getHolidays() {
-    return requestWithFallback("/holidays", { method: "GET" }, () => {
-      const list = readStore("holidays", initialHolidays);
-      return [...list].sort((a, b) => (a.date > b.date ? 1 : -1));
-    });
-  },
-
-  async createHoliday(payload) {
-    return requestWithFallback(
-      "/holidays",
-      { method: "POST", body: JSON.stringify(payload) },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "settings:write");
-
-        const list = readStore("holidays", initialHolidays);
-        if (!payload.date || !payload.title?.trim()) {
-          throw new Error("Tanggal dan keterangan hari libur wajib diisi.");
-        }
-        if (list.some((h) => h.date === payload.date)) {
-          throw new Error(
-            `Tanggal ${payload.date} sudah tercatat di kalender libur.`,
-          );
-        }
-        const created = {
-          id: `hol-${Date.now()}`,
-          date: payload.date,
-          title: payload.title.trim(),
-          category: payload.category || "Libur Akademik",
-        };
-        writeStore("holidays", [...list, created]);
-        await appendAudit(
-          "Tambah Hari Libur",
-          `Menambahkan hari libur "${created.title}" (${created.date}).`,
-          { resource: "settings:holidays" },
-        );
-        return created;
-      },
-    );
-  },
-
-  async deleteHoliday(id) {
-    return requestWithFallback(
-      `/holidays/${encodeURIComponent(id)}`,
-      { method: "DELETE" },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "settings:write");
-
-        const list = readStore("holidays", initialHolidays);
-        const target = list.find((h) => h.id === id);
-        writeStore(
-          "holidays",
-          list.filter((h) => h.id !== id),
-        );
-        if (target) {
-          await appendAudit(
-            "Hapus Hari Libur",
-            `Menghapus hari libur "${target.title}" (${target.date}).`,
-            { resource: "settings:holidays", severity: "WARN" },
-          );
-        }
-        return { success: true };
-      },
-    );
-  },
-
-  async getUsers() {
-    return requestWithFallback("/users", { method: "GET" }, async () => {
-      const users = await readUsersFromStoreOrDb();
-      return users.map(({ passwordHash, ...rest }) => ({
-        ...rest,
-        ...resolveUserAttributes(rest),
-      }));
-    });
-  },
-
-  async createUser(payload) {
-    return requestWithFallback(
-      "/users",
-      { method: "POST", body: JSON.stringify(payload) },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "users:manage");
-
-        const users = await readUsersFromStoreOrDb();
-        const username = (payload.username || "").trim().toLowerCase();
-        if (!username || !payload.name?.trim()) {
-          throw new Error("Username dan nama lengkap wajib diisi.");
-        }
-        if (users.some((u) => u.username.toLowerCase() === username)) {
-          throw new Error(`Username "${username}" sudah digunakan.`);
-        }
-        const hashedPassword = await hashPasswordPBKDF2(
-          payload.password || "sikece123",
-        );
-        const role = payload.role === "Admin" ? "Admin" : "Guru";
-        const defaultAttrs = resolveUserAttributes({ role });
-        const created = {
-          id: `usr-${Date.now()}`,
-          username,
-          nip: (payload.nip || "").trim(),
-          name: payload.name.trim(),
-          role,
-          position: (payload.position || role || "Staf Sekolah").trim(),
-          department: defaultAttrs.department,
-          assignedClasses:
-            payload.assignedClasses || defaultAttrs.assignedClasses,
-          clearanceLevel: defaultAttrs.clearanceLevel,
-          mfaEnabled: defaultAttrs.mfaEnabled,
-          email: (payload.email || "").trim(),
-          active: payload.active !== false,
-          passwordHash: hashedPassword,
-        };
-        writeStore("users", [...users, created]);
-        if (isSupabaseConfigured()) {
-          const { error: dbErr } = await supabase.from("users").insert({
-            id: created.id,
-            username: created.username,
-            nip: created.nip,
-            name: created.name,
-            role: created.role,
-            position: created.position,
-            department: created.department,
-            assigned_classes: created.assignedClasses,
-            clearance_level: created.clearanceLevel,
-            mfa_enabled: created.mfaEnabled,
-            email: created.email,
-            active: created.active,
-            password_hash: created.passwordHash,
-          });
-          if (dbErr) {
-            console.error("[Supabase users sync error]", dbErr);
-            throw new Error(`Gagal sinkron ke Supabase: ${dbErr.message}`);
-          }
-        }
-        await appendAudit(
-          "Tambah Akun Pengguna",
-          `Membuat akun ${created.name} (${created.role}) dengan password hash PBKDF2.`,
-          { resource: "settings:users" },
-        );
-        const { passwordHash, ...safeUser } = created;
-        return safeUser;
-      },
-    );
-  },
-
-  async updateUser(id, payload) {
-    return requestWithFallback(
-      `/users/${encodeURIComponent(id)}`,
-      { method: "PUT", body: JSON.stringify(payload) },
-      async () => {
-        const currentUser = getStoredUser();
-        await enforceAccessOrThrow(currentUser, "users:manage");
-
-        const users = await readUsersFromStoreOrDb();
-        const idx = users.findIndex((u) => u.id === id);
-        if (idx === -1) throw new Error("Akun pengguna tidak ditemukan.");
-        const nextPasswordHash = payload.password
-          ? await hashPasswordPBKDF2(payload.password)
-          : undefined;
-        const updated = {
-          ...users[idx],
-          name:
-            payload.name !== undefined ? payload.name.trim() : users[idx].name,
-          nip: payload.nip !== undefined ? payload.nip.trim() : users[idx].nip,
-          role: payload.role ?? users[idx].role,
-          position:
-            payload.position !== undefined
-              ? payload.position.trim()
-              : users[idx].position,
-          email:
-            payload.email !== undefined
-              ? payload.email.trim()
-              : users[idx].email,
-          active:
-            payload.active !== undefined ? payload.active : users[idx].active,
-          ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
-        };
-        const next = [...users];
-        next[idx] = updated;
-        writeStore("users", next);
-        if (isSupabaseConfigured()) {
-          const { error: dbErr } = await supabase
-            .from("users")
-            .update({
-              name: updated.name,
-              nip: updated.nip,
-              role: updated.role,
-              position: updated.position,
-              email: updated.email,
-              active: updated.active,
-              ...(nextPasswordHash ? { password_hash: nextPasswordHash } : {}),
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", id);
-          if (dbErr) {
-            console.error("[Supabase users sync error]", dbErr);
-            throw new Error(`Gagal sinkron ke Supabase: ${dbErr.message}`);
-          }
-        }
-        await appendAudit(
-          "Pembaruan Akun Pengguna",
-          `Memperbarui akun ${updated.name} (Status: ${updated.active ? "Aktif" : "Nonaktif"}${
-            nextPasswordHash ? ", password diperbarui" : ""
-          }).`,
-          { resource: "settings:users" },
-        );
-        const { passwordHash, ...safeUser } = updated;
-        return safeUser;
-      },
-    );
-  },
-
-  async getAuditLogs() {
-    return requestWithFallback("/audit-logs", { method: "GET" }, async () => {
-      return getAuditTrail();
-    });
-  },
-
-  async getHealth() {
-    if (API_BASE_URL) {
-      try {
-        const controller = new AbortController();
-        const tid = setTimeout(() => controller.abort(), 2000);
-        const res = await fetch(`${API_BASE_URL}/health`, {
-          signal: controller.signal,
-        });
-        clearTimeout(tid);
-        if (res.ok) {
-          const data = await res.json().catch(() => ({}));
-          return {
-            mode: "live",
-            apiOnline: true,
-            faceServiceOnline: data.face_service !== false,
-            apiBaseUrl: API_BASE_URL,
-            latencyMs: data.latency_ms || 42,
+            parentPhone: (payload.parentPhone || "").trim(),
           };
+          await writeEncryptedStudents([newStudent, ...students]);
+          if (isSupabaseConfigured()) {
+            const encPhone = await encryptAESGCM(newStudent.parentPhone || "");
+            await supabase.from("students").upsert({
+              nis: newStudent.nis,
+              name: newStudent.name,
+              gender: newStudent.gender,
+              class_name: newStudent.className,
+              active: newStudent.active,
+              face_status: newStudent.faceStatus,
+              face_updated_at: newStudent.faceUpdatedAt,
+              parent_phone: encPhone,
+            });
+          }
+          await appendAudit(
+            "Tambah Data Murid",
+            `Menambahkan murid baru ${newStudent.name} (${newStudent.nis}) ke kelas ${newStudent.className}.`,
+            { resource: `students:${newStudent.className}` },
+          );
+          return newStudent;
+        },
+      );
+    },
+
+    async update(nis, payload) {
+      return requestWithFallback(
+        `/students/${encodeURIComponent(nis)}`,
+        { method: "PUT", body: JSON.stringify(payload) },
+        async () => {
+          const currentUser = getStoredUser();
+          const students = await readDecryptedStudents();
+          const idx = students.findIndex((s) => s.nis === nis);
+          if (idx === -1) throw new Error("Data murid tidak ditemukan.");
+
+          await enforceAccessOrThrow(currentUser, "students:write", {
+            className: students[idx].className,
+          });
+
+          const updated = {
+            ...students[idx],
+            name:
+              payload.name !== undefined
+                ? payload.name.trim()
+                : students[idx].name,
+            gender: payload.gender ?? students[idx].gender,
+            className: payload.className ?? students[idx].className,
+            active:
+              payload.active !== undefined
+                ? payload.active
+                : students[idx].active,
+            parentPhone:
+              payload.parentPhone !== undefined
+                ? payload.parentPhone.trim()
+                : students[idx].parentPhone,
+          };
+
+          const next = [...students];
+          next[idx] = updated;
+          await writeEncryptedStudents(next);
+          if (isSupabaseConfigured()) {
+            const encPhone = await encryptAESGCM(updated.parentPhone || "");
+            await supabase
+              .from("students")
+              .update({
+                name: updated.name,
+                gender: updated.gender,
+                class_name: updated.className,
+                active: updated.active,
+                parent_phone: encPhone,
+              })
+              .eq("nis", nis);
+          }
+
+          const records = readStore("attendance", buildInitialAttendanceRecords);
+          const syncedRecords = records.map((r) =>
+            r.nis === nis
+              ? { ...r, name: updated.name, className: updated.className }
+              : r,
+          );
+          writeStore("attendance", syncedRecords);
+
+          await appendAudit(
+            "Pembaruan Data Murid",
+            `Memperbarui biodata murid ${updated.name} (${updated.nis}, kelas ${updated.className}).`,
+            { resource: `students:${updated.className}` },
+          );
+          return updated;
+        },
+      );
+    },
+
+    async remove(nis) {
+      return requestWithFallback(
+        `/students/${encodeURIComponent(nis)}`,
+        { method: "DELETE" },
+        async () => {
+          const currentUser = getStoredUser();
+          const students = await readDecryptedStudents();
+          const target = students.find((s) => s.nis === nis);
+          if (!target) throw new Error("Data murid tidak ditemukan.");
+          await enforceAccessOrThrow(currentUser, "students:delete", {
+            className: target.className,
+          });
+
+          await writeEncryptedStudents(students.filter((s) => s.nis !== nis));
+          if (isSupabaseConfigured()) {
+            await supabase.from("students").delete().eq("nis", nis);
+          }
+          await appendAudit(
+            "Hapus Data Murid",
+            `Menghapus data murid ${target.name} (${target.nis}) dari kelas ${target.className}.`,
+            { resource: `students:${target.className}`, severity: "WARN" },
+          );
+          return { success: true };
+        },
+      );
+    },
+
+    async uploadFaces(nis, faceSamples) {
+      const formData = new FormData();
+      formData.append("samples", JSON.stringify(faceSamples));
+      return requestWithFallback(
+        `/students/${encodeURIComponent(nis)}/faces`,
+        { method: "POST", body: formData },
+        async () => {
+          const currentUser = getStoredUser();
+          const students = await readDecryptedStudents();
+          const idx = students.findIndex((s) => s.nis === nis);
+          if (idx === -1) throw new Error("Data murid tidak ditemukan.");
+
+          await enforceAccessOrThrow(currentUser, "students:faces", {
+            className: students[idx].className,
+          });
+
+          const mergedSamples = {
+            front: faceSamples.front ?? students[idx].faceSamples?.front ?? null,
+            left: faceSamples.left ?? students[idx].faceSamples?.left ?? null,
+            right: faceSamples.right ?? students[idx].faceSamples?.right ?? null,
+          };
+          const faceStatus = computeFaceStatus(mergedSamples);
+          const updated = {
+            ...students[idx],
+            faceSamples: mergedSamples,
+            faceStatus,
+            faceUpdatedAt: getTodayISO(0),
+          };
+          const next = [...students];
+          next[idx] = updated;
+          await writeEncryptedStudents(next);
+          if (isSupabaseConfigured()) {
+            const encPhone = await encryptAESGCM(updated.parentPhone || "");
+            await supabase
+              .from("students")
+              .update({
+                name: updated.name,
+                gender: updated.gender,
+                class_name: updated.className,
+                active: updated.active,
+                parent_phone: encPhone,
+              })
+              .eq("nis", nis);
+          }
+
+          const poseCount = [
+            mergedSamples.front,
+            mergedSamples.left,
+            mergedSamples.right,
+          ].filter(Boolean).length;
+          await appendAudit(
+            "Registrasi Dataset Wajah",
+            `Menyimpan ${poseCount}/3 sampel wajah untuk ${updated.name} (${updated.nis}).`,
+            { resource: `students:${updated.className}` },
+          );
+          return updated;
+        },
+      );
+    },
+
+    async importBulk(validRows) {
+      return requestWithFallback(
+        "/students/import",
+        { method: "POST", body: JSON.stringify({ students: validRows }) },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "students:import");
+
+          const students = await readDecryptedStudents();
+          const existingNis = new Set(students.map((s) => s.nis));
+          const inserted = [];
+
+          validRows.forEach((row) => {
+            const nis = String(row.nis).trim();
+            if (!nis || existingNis.has(nis)) return;
+            existingNis.add(nis);
+            inserted.push({
+              nis,
+              name: String(row.name).trim(),
+              gender: row.gender === "P" ? "P" : "L",
+              className: String(row.className).trim(),
+              active: true,
+              faceStatus: "unregistered",
+              faceSamples: { front: null, left: null, right: null },
+              faceUpdatedAt: null,
+              parentPhone: String(row.parentPhone || "").trim(),
+            });
+          });
+
+          await writeEncryptedStudents([...inserted, ...students]);
+          await appendAudit(
+            "Import Murid Massal",
+            `Berhasil mengimpor ${inserted.length} data murid baru dari file CSV.`,
+            { resource: "students:import" },
+          );
+          return { importedCount: inserted.length, students: inserted };
+        },
+      );
+    },
+  };
+
+  export const classesApi = {
+    async getAll() {
+      return requestWithFallback("/classes", { method: "GET" }, () => {
+        const currentUser = getStoredUser();
+        const classes = readStore("classes", initialClasses);
+        return filterByAbacScope(currentUser, classes, "name");
+      });
+    },
+
+    async create(payload) {
+      return requestWithFallback(
+        "/classes",
+        { method: "POST", body: JSON.stringify(payload) },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "classes:write");
+
+          const classes = readStore("classes", initialClasses);
+          const cleanName = (payload.name || "").trim();
+          if (!cleanName) throw new Error("Nama kelas wajib diisi.");
+          if (
+            classes.some((c) => c.name.toLowerCase() === cleanName.toLowerCase())
+          ) {
+            throw new Error(`Kelas ${cleanName} sudah terdaftar.`);
+          }
+          const created = {
+            id: `cls-${Date.now()}`,
+            name: cleanName,
+            grade: payload.grade || "X",
+            homeroomTeacher: (payload.homeroomTeacher || "").trim(),
+            academicYear: (payload.academicYear || "2026/2027").trim(),
+            semester: payload.semester || "Ganjil",
+          };
+          writeStore("classes", [...classes, created]);
+          await appendAudit(
+            "Tambah Kelas",
+            `Menambahkan rombongan belajar ${created.name} (${created.academicYear}).`,
+            { resource: `classes:${created.name}` },
+          );
+          return created;
+        },
+      );
+    },
+
+    async update(id, payload) {
+      return requestWithFallback(
+        `/classes/${encodeURIComponent(id)}`,
+        { method: "PUT", body: JSON.stringify(payload) },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "classes:write");
+
+          const classes = readStore("classes", initialClasses);
+          const idx = classes.findIndex((c) => c.id === id);
+          if (idx === -1) throw new Error("Data kelas tidak ditemukan.");
+          const oldName = classes[idx].name;
+          const updated = {
+            ...classes[idx],
+            name: (payload.name || oldName).trim(),
+            grade: payload.grade ?? classes[idx].grade,
+            homeroomTeacher:
+              payload.homeroomTeacher !== undefined
+                ? payload.homeroomTeacher.trim()
+                : classes[idx].homeroomTeacher,
+            academicYear: payload.academicYear ?? classes[idx].academicYear,
+            semester: payload.semester ?? classes[idx].semester,
+          };
+          const next = [...classes];
+          next[idx] = updated;
+          writeStore("classes", next);
+
+          if (oldName !== updated.name) {
+            const students = await readDecryptedStudents();
+            await writeEncryptedStudents(
+              students.map((s) =>
+                s.className === oldName ? { ...s, className: updated.name } : s,
+              ),
+            );
+            const records = readStore(
+              "attendance",
+              buildInitialAttendanceRecords,
+            );
+            writeStore(
+              "attendance",
+              records.map((r) =>
+                r.className === oldName ? { ...r, className: updated.name } : r,
+              ),
+            );
+          }
+
+          await appendAudit(
+            "Pembaruan Kelas",
+            `Memperbarui rombongan belajar ${updated.name}.`,
+            { resource: `classes:${updated.name}` },
+          );
+          return updated;
+        },
+      );
+    },
+
+    async remove(id) {
+      return requestWithFallback(
+        `/classes/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "classes:delete");
+
+          const classes = readStore("classes", initialClasses);
+          const target = classes.find((c) => c.id === id);
+          if (!target) throw new Error("Kelas tidak ditemukan.");
+          const students = await readDecryptedStudents();
+          const memberCount = students.filter(
+            (s) => s.className === target.name,
+          ).length;
+          if (memberCount > 0) {
+            throw new Error(
+              `Kelas ${target.name} masih memiliki ${memberCount} murid. Pindahkan murid terlebih dahulu sebelum menghapus.`,
+            );
+          }
+          writeStore(
+            "classes",
+            classes.filter((c) => c.id !== id),
+          );
+          await appendAudit("Hapus Kelas", `Menghapus kelas ${target.name}.`, {
+            resource: `classes:${target.name}`,
+            severity: "WARN",
+          });
+          return { success: true };
+        },
+      );
+    },
+  };
+
+  // ============================================================================
+  // 4. Pengaturan, Libur, Pengguna, Audit Logs, Health Check
+  // ============================================================================
+  export const settingsApi = {
+    async getSettings() {
+      return requestWithFallback("/settings", { method: "GET" }, async () => {
+        return readDecryptedSettings();
+      });
+    },
+
+    async updateSettings(payload) {
+      return requestWithFallback(
+        "/settings",
+        { method: "PUT", body: JSON.stringify(payload) },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "settings:write");
+
+          const current = await readDecryptedSettings();
+          const updated = { ...current, ...payload };
+          await writeEncryptedSettings(updated);
+          await appendAudit(
+            "Pembaruan Pengaturan",
+            `Memperbarui aturan presensi: jam masuk ${updated.jamMasuk} WIB, toleransi ${updated.toleransiMenit} menit, sesi pulang ${updated.enableCheckout ? "Aktif" : "Nonaktif"
+            }.`,
+            { resource: "settings:system" },
+          );
+          return updated;
+        },
+      );
+    },
+
+    async getHolidays() {
+      return requestWithFallback("/holidays", { method: "GET" }, () => {
+        const list = readStore("holidays", initialHolidays);
+        return [...list].sort((a, b) => (a.date > b.date ? 1 : -1));
+      });
+    },
+
+    async createHoliday(payload) {
+      return requestWithFallback(
+        "/holidays",
+        { method: "POST", body: JSON.stringify(payload) },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "settings:write");
+
+          const list = readStore("holidays", initialHolidays);
+          if (!payload.date || !payload.title?.trim()) {
+            throw new Error("Tanggal dan keterangan hari libur wajib diisi.");
+          }
+          if (list.some((h) => h.date === payload.date)) {
+            throw new Error(
+              `Tanggal ${payload.date} sudah tercatat di kalender libur.`,
+            );
+          }
+          const created = {
+            id: `hol-${Date.now()}`,
+            date: payload.date,
+            title: payload.title.trim(),
+            category: payload.category || "Libur Akademik",
+          };
+          writeStore("holidays", [...list, created]);
+          await appendAudit(
+            "Tambah Hari Libur",
+            `Menambahkan hari libur "${created.title}" (${created.date}).`,
+            { resource: "settings:holidays" },
+          );
+          return created;
+        },
+      );
+    },
+
+    async deleteHoliday(id) {
+      return requestWithFallback(
+        `/holidays/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "settings:write");
+
+          const list = readStore("holidays", initialHolidays);
+          const target = list.find((h) => h.id === id);
+          writeStore(
+            "holidays",
+            list.filter((h) => h.id !== id),
+          );
+          if (target) {
+            await appendAudit(
+              "Hapus Hari Libur",
+              `Menghapus hari libur "${target.title}" (${target.date}).`,
+              { resource: "settings:holidays", severity: "WARN" },
+            );
+          }
+          return { success: true };
+        },
+      );
+    },
+
+    async getUsers() {
+      return requestWithFallback("/users", { method: "GET" }, async () => {
+        const users = await readUsersFromStoreOrDb();
+        return users.map(({ passwordHash, ...rest }) => ({
+          ...rest,
+          ...resolveUserAttributes(rest),
+        }));
+      });
+    },
+
+    async createUser(payload) {
+      return requestWithFallback(
+        "/users",
+        { method: "POST", body: JSON.stringify(payload) },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "users:manage");
+
+          const users = await readUsersFromStoreOrDb();
+          const username = (payload.username || "").trim().toLowerCase();
+          if (!username || !payload.name?.trim()) {
+            throw new Error("Username dan nama lengkap wajib diisi.");
+          }
+          if (users.some((u) => u.username.toLowerCase() === username)) {
+            throw new Error(`Username "${username}" sudah digunakan.`);
+          }
+          const hashedPassword = await hashPasswordPBKDF2(
+            payload.password || "sikece123",
+          );
+          const role = payload.role === "Admin" ? "Admin" : "Guru";
+          const defaultAttrs = resolveUserAttributes({ role });
+          const created = {
+            id: `usr-${Date.now()}`,
+            username,
+            nip: (payload.nip || "").trim(),
+            name: payload.name.trim(),
+            role,
+            position: (payload.position || role || "Staf Sekolah").trim(),
+            department: defaultAttrs.department,
+            assignedClasses:
+              payload.assignedClasses || defaultAttrs.assignedClasses,
+            clearanceLevel: defaultAttrs.clearanceLevel,
+            mfaEnabled: defaultAttrs.mfaEnabled,
+            email: (payload.email || "").trim(),
+            active: payload.active !== false,
+            passwordHash: hashedPassword,
+          };
+          writeStore("users", [...users, created]);
+          if (isSupabaseConfigured()) {
+            const { error: dbErr } = await supabase.from("users").insert({
+              id: created.id,
+              username: created.username,
+              nip: created.nip,
+              name: created.name,
+              role: created.role,
+              position: created.position,
+              department: created.department,
+              assigned_classes: created.assignedClasses,
+              clearance_level: created.clearanceLevel,
+              mfa_enabled: created.mfaEnabled,
+              email: created.email,
+              active: created.active,
+              password_hash: created.passwordHash,
+            });
+            if (dbErr) {
+              console.error("[Supabase users sync error]", dbErr);
+              throw new Error(`Gagal sinkron ke Supabase: ${dbErr.message}`);
+            }
+          }
+          await appendAudit(
+            "Tambah Akun Pengguna",
+            `Membuat akun ${created.name} (${created.role}) dengan password hash PBKDF2.`,
+            { resource: "settings:users" },
+          );
+          const { passwordHash, ...safeUser } = created;
+          return safeUser;
+        },
+      );
+    },
+
+    async updateUser(id, payload) {
+      return requestWithFallback(
+        `/users/${encodeURIComponent(id)}`,
+        { method: "PUT", body: JSON.stringify(payload) },
+        async () => {
+          const currentUser = getStoredUser();
+          await enforceAccessOrThrow(currentUser, "users:manage");
+
+          const users = await readUsersFromStoreOrDb();
+          const idx = users.findIndex((u) => u.id === id);
+          if (idx === -1) throw new Error("Akun pengguna tidak ditemukan.");
+          const nextPasswordHash = payload.password
+            ? await hashPasswordPBKDF2(payload.password)
+            : undefined;
+          const updated = {
+            ...users[idx],
+            name:
+              payload.name !== undefined ? payload.name.trim() : users[idx].name,
+            nip: payload.nip !== undefined ? payload.nip.trim() : users[idx].nip,
+            role: payload.role ?? users[idx].role,
+            position:
+              payload.position !== undefined
+                ? payload.position.trim()
+                : users[idx].position,
+            email:
+              payload.email !== undefined
+                ? payload.email.trim()
+                : users[idx].email,
+            active:
+              payload.active !== undefined ? payload.active : users[idx].active,
+            ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
+          };
+          const next = [...users];
+          next[idx] = updated;
+          writeStore("users", next);
+          if (isSupabaseConfigured()) {
+            const { error: dbErr } = await supabase
+              .from("users")
+              .update({
+                name: updated.name,
+                nip: updated.nip,
+                role: updated.role,
+                position: updated.position,
+                email: updated.email,
+                active: updated.active,
+                ...(nextPasswordHash ? { password_hash: nextPasswordHash } : {}),
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", id);
+            if (dbErr) {
+              console.error("[Supabase users sync error]", dbErr);
+              throw new Error(`Gagal sinkron ke Supabase: ${dbErr.message}`);
+            }
+          }
+          await appendAudit(
+            "Pembaruan Akun Pengguna",
+            `Memperbarui akun ${updated.name} (Status: ${updated.active ? "Aktif" : "Nonaktif"}${nextPasswordHash ? ", password diperbarui" : ""
+            }).`,
+            { resource: "settings:users" },
+          );
+          const { passwordHash, ...safeUser } = updated;
+          return safeUser;
+        },
+      );
+    },
+
+    async getAuditLogs() {
+      return requestWithFallback("/audit-logs", { method: "GET" }, async () => {
+        return getAuditTrail();
+      });
+    },
+
+    async getHealth() {
+      if (API_BASE_URL) {
+        try {
+          const controller = new AbortController();
+          const tid = setTimeout(() => controller.abort(), 2000);
+          const res = await fetch(`${API_BASE_URL}/health`, {
+            signal: controller.signal,
+          });
+          clearTimeout(tid);
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            return {
+              mode: "live",
+              apiOnline: true,
+              faceServiceOnline: data.face_service !== false,
+              apiBaseUrl: API_BASE_URL,
+              latencyMs: data.latency_ms || 42,
+            };
+          }
+        } catch {
+          // fall through to local simulation mode
         }
-      } catch {
-        // fall through to local simulation mode
       }
-    }
-    return {
-      mode: "simulation",
-      apiOnline: false,
-      faceServiceOnline: true,
-      apiBaseUrl: API_BASE_URL || "http://localhost:8000/api",
-      latencyMs: 18,
+      return {
+        mode: "simulation",
+        apiOnline: false,
+        faceServiceOnline: true,
+        apiBaseUrl: API_BASE_URL || "http://localhost:8000/api",
+        latencyMs: 18,
+      };
+    },
+  };
+
+// ============================================================================
+// 5. GPS Geofencing & Monitoring Lokasi Guru
+// ============================================================================
+export const gpsApi = {
+  async checkIn(payload) {
+    const saveLocal = async () => {
+      const cfg = await readDecryptedSettings();
+      const geo = evaluateGeofence(
+        { lat: payload.lat, lng: payload.lng },
+        cfg
+      );
+      const entry = {
+        userId: payload.userId,
+        username: payload.username || "",
+        name: payload.name,
+        role: payload.role || "Guru",
+        position: payload.position || "",
+        assignedClasses: payload.assignedClasses || ["XI-IPA"],
+        lat: Number(payload.lat),
+        lng: Number(payload.lng),
+        accuracy: payload.accuracy ?? null,
+        distanceMeters: geo.distanceMeters,
+        withinGeofence: geo.withinGeofence,
+        updatedAt: `${getTodayISO(0)} ${getCurrentTimeWIB()}`,
+      };
+      const existing = readStore("guru_locations", []);
+      const idx = existing.findIndex((i) => i.userId === entry.userId);
+      const next = [...existing];
+      if (idx >= 0) next[idx] = entry;
+      else next.unshift(entry);
+      writeStore("guru_locations", next);
+      return entry;
     };
+
+    // Simpan lokal agar fallback UI tetap sinkron
+    const localEntry = await saveLocal();
+    return requestWithFallback(
+      "/gps/checkin",
+      { method: "POST", body: JSON.stringify(payload) },
+      () => localEntry
+    );
+  },
+
+  async getLocations() {
+    return requestWithFallback("/gps/locations", { method: "GET" }, async () => {
+      const cfg = await readDecryptedSettings();
+      const rawLocations = readStore("guru_locations", []);
+      const locations = rawLocations.map((item) => {
+        const geo = evaluateGeofence({ lat: item.lat, lng: item.lng }, cfg);
+        return {
+          ...item,
+          distanceMeters: geo.distanceMeters,
+          withinGeofence: geo.withinGeofence,
+        };
+      });
+      return {
+        geofence: {
+          schoolLat: Number(cfg.schoolLat ?? DEFAULT_GEOFENCE.schoolLat),
+          schoolLng: Number(cfg.schoolLng ?? DEFAULT_GEOFENCE.schoolLng),
+          geofenceRadiusMeters: Number(
+            cfg.geofenceRadiusMeters ?? DEFAULT_GEOFENCE.geofenceRadiusMeters
+          ),
+          enforceGeofenceForGuru:
+            cfg.enforceGeofenceForGuru !== undefined
+              ? Boolean(cfg.enforceGeofenceForGuru)
+              : true,
+        },
+        locations,
+      };
+    });
   },
 };

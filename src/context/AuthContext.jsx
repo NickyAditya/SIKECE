@@ -7,11 +7,13 @@ import {
   getStoredIdToken,
   getStoredToken,
   getStoredUser,
+  gpsApi,
   registerUnauthorizedHandler,
   setStoredSession,
 } from "../services/api";
 import { evaluateAccess } from "../security/accessControl";
 import { revokeTokenSession } from "../security/oidcProvider";
+import { getBrowserPosition } from "../utils/geoUtils";
 import { useToast } from "./ToastContext";
 
 const AuthContext = createContext(null);
@@ -23,6 +25,53 @@ export function AuthProvider({ children }) {
   const [idToken, setIdToken] = useState(() => getStoredIdToken());
   const [authMethod, setAuthMethod] = useState(() => getStoredAuthMethod());
   const [loading, setLoading] = useState(Boolean(getStoredToken()));
+  const [gpsState, setGpsState] = useState({
+    coords: null,
+    accuracy: null,
+    error: null,
+    loading: false,
+    lastUpdated: null,
+  });
+
+  const refreshGpsPosition = useCallback(async (targetUserOverride = null) => {
+    const activeUser = targetUserOverride || getStoredUser();
+    if (!activeUser || activeUser.role !== "Guru") return null;
+
+    setGpsState((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const pos = await getBrowserPosition();
+      const coords = { lat: pos.lat, lng: pos.lng };
+      setGpsState({
+        coords,
+        accuracy: pos.accuracy,
+        error: null,
+        loading: false,
+        lastUpdated: new Date().toISOString(),
+      });
+      // Kirim check-in lokasi guru ke backend agar terpantau Admin di peta Leaflet
+      await gpsApi
+        .checkIn({
+          userId: activeUser.id,
+          username: activeUser.username || "",
+          name: activeUser.name,
+          role: activeUser.role,
+          position: activeUser.position || activeUser.role,
+          assignedClasses: activeUser.assignedClasses || ["XI-IPA"],
+          lat: pos.lat,
+          lng: pos.lng,
+          accuracy: pos.accuracy,
+        })
+        .catch(() => {});
+      return pos;
+    } catch (err) {
+      setGpsState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err.message || "Gagal mengambil koordinat GPS.",
+      }));
+      return null;
+    }
+  }, []);
 
   const logout = useCallback(
     (reason) => {
@@ -115,6 +164,15 @@ export function AuthProvider({ children }) {
     [user]
   );
 
+  useEffect(() => {
+    if (!token || !user || user.role !== "Guru") return undefined;
+    refreshGpsPosition(user);
+    const intervalId = setInterval(() => {
+      refreshGpsPosition(user);
+    }, 30000);
+    return () => clearInterval(intervalId);
+  }, [token, user, refreshGpsPosition]);
+
   const value = {
     user,
     token,
@@ -122,6 +180,8 @@ export function AuthProvider({ children }) {
     authMethod,
     loading,
     isAuthenticated: Boolean(token && user),
+    gpsState,
+    refreshGpsPosition,
     login,
     completeOidcLogin,
     logout,

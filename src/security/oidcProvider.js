@@ -28,7 +28,7 @@ import {
 const PKCE_TX_KEY = "sikece_oidc_pkce_tx_v1";
 const AUTH_CODES_KEY = "sikece_oidc_auth_codes_v1";
 const REVOKED_JTI_KEY = "sikece_oidc_revoked_jti_v1";
-const USERS_STORAGE_KEY = "sikece_admin_v1_users";
+const USERS_STORAGE_KEY = "sikece_live_v2_users";
 
 export const OIDC_CONFIG = {
   issuer: "https://idp.sikece.masirnamiskin.sch.id",

@@ -22,6 +22,7 @@ const DetailMurid = lazy(() => import("./pages/DetailMurid"));
 const RekapLaporan = lazy(() => import("./pages/RekapLaporan"));
 const PengaturanSistem = lazy(() => import("./pages/PengaturanSistem"));
 const SecurityCenter = lazy(() => import("./pages/SecurityCenter"));
+const MonitoringGps = lazy(() => import("./pages/MonitoringGps"));
 
 function PageLoader() {
   return (
@@ -136,6 +137,14 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={["Admin"]}>
                 <SecurityCenter />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/monitoring-gps"
+            element={
+              <ProtectedRoute allowedRoles={["Admin"]}>
+                <MonitoringGps />
               </ProtectedRoute>
             }
           />

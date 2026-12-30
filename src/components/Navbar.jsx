@@ -18,6 +18,7 @@ import {
   UserCircle,
   HelpCircle,
   LogOut,
+  MapPin,
 } from "lucide-react";
 import { school } from "../data/dummyData";
 import { useAuth } from "../context/AuthContext";
@@ -130,6 +131,7 @@ export default function Navbar() {
   const isAdmin = user?.role === "Admin";
   const canScan = can("scan:operate").allowed;
   const canSettings = can("settings:write").allowed;
+  const canMonitorGps = can("gps:monitor").allowed;
 
   const isDataMasterActive =
     location.pathname.startsWith("/daftar-murid") ||
@@ -245,6 +247,13 @@ export default function Navbar() {
             items={PRESENSI_ITEMS}
             isGroupActive={isPresensiActive}
           />
+
+          {canMonitorGps && (
+            <NavLink to="/monitoring-gps" className={navLinkClass}>
+              <MapPin size={16} strokeWidth={2.25} />
+              <span>Monitoring GPS Guru</span>
+            </NavLink>
+          )}
 
           {canSettings && (
             <NavLink to="/pengaturan" className={navLinkClass}>
@@ -460,6 +469,20 @@ export default function Navbar() {
                 <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-white/45">
                   Sistem & Akun
                 </p>
+                {canMonitorGps && (
+                  <NavLink
+                    to="/monitoring-gps"
+                    className={({ isActive }) =>
+                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
+                        isActive ? "bg-brand-light text-brand-dark" : "text-white/85 hover:bg-white/10"
+                      }`
+                    }
+                  >
+                    <MapPin size={17} />
+                    Monitoring GPS Guru
+                  </NavLink>
+                )}
+
                 {canSettings && (
                   <NavLink
                     to="/pengaturan"

@@ -13,6 +13,8 @@ import {
   AlertTriangle,
   ClipboardEdit,
   Sparkles,
+  MapPin,
+  RefreshCw,
 } from "lucide-react";
 import Layout from "../components/Layout";
 import PageHeader from "../components/PageHeader";
@@ -24,6 +26,7 @@ import { attendanceApi, classesApi } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { getTodayISO, getCurrentTimeWIB } from "../utils/attendanceUtils";
+import { evaluateGeofence, formatDistance } from "../utils/geoUtils";
 
 const COOLDOWN_MS = 5000;
 
@@ -57,7 +60,7 @@ function playBeep(isLate = false) {
 }
 
 export default function ScanPresensi() {
-  const { user } = useAuth();
+  const { user, gpsState, refreshGpsPosition } = useAuth();
   const { showToast } = useToast();
 
   const isGuru = user?.role === "Guru";
@@ -264,9 +267,31 @@ export default function ScanPresensi() {
     });
   }, [cameraOn]);
 
+  const geofenceEval = evaluateGeofence(gpsState?.coords, todayData?.settings);
+  const isScanLockedByGps =
+    isGuru &&
+    geofenceEval.enforceGeofenceForGuru &&
+    (!gpsState?.coords || !geofenceEval.withinGeofence);
+
+  useEffect(() => {
+    if (isScanLockedByGps && cameraOn) {
+      stopCameraStream();
+    }
+  }, [isScanLockedByGps, cameraOn, stopCameraStream]);
+
   const executeRecognition = useCallback(
     async (simulatedNis = null) => {
       if (scanningNow) return;
+      if (isScanLockedByGps) {
+        showToast({
+          type: "warning",
+          title: "Scan Presensi Terkunci",
+          message: gpsState?.coords
+            ? `Anda berada di luar jangkauan sekolah (${formatDistance(geofenceEval.distanceMeters)} > ${formatDistance(geofenceEval.radiusMeters)}).`
+            : "Lokasi GPS belum terdeteksi. Aktifkan izin lokasi browser terlebih dahulu.",
+        });
+        return;
+      }
       setScanningNow(true);
       try {
         const blob = await captureFrameBlob();
@@ -276,6 +301,7 @@ export default function ScanPresensi() {
         const result = await attendanceApi.recognizeFace(formData, {
           simulatedNis,
           className: selectedClass,
+          gpsCoords: gpsState?.coords || null,
         });
         const nis = result.record.nis;
         const now = Date.now();
@@ -325,7 +351,18 @@ export default function ScanPresensi() {
         setScanningNow(false);
       }
     },
-    [scanningNow, captureFrameBlob, selectedClass, soundEnabled, showToast, loadToday]
+    [
+      scanningNow,
+      isScanLockedByGps,
+      gpsState,
+      geofenceEval.distanceMeters,
+      geofenceEval.radiusMeters,
+      captureFrameBlob,
+      selectedClass,
+      soundEnabled,
+      showToast,
+      loadToday,
+    ]
   );
 
   // Auto-scan periodik setiap 2.2 detik saat kamera & autoScan aktif
@@ -494,8 +531,9 @@ export default function ScanPresensi() {
 
               <button
                 type="button"
+                disabled={isScanLockedByGps}
                 onClick={enterKioskMode}
-                className="inline-flex items-center gap-2 rounded-xl bg-brand-dark px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand"
+                className="inline-flex items-center gap-2 rounded-xl bg-brand-dark px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Maximize2 size={15} />
                 Mode Kiosk
@@ -503,6 +541,80 @@ export default function ScanPresensi() {
             </div>
           }
         />
+      )}
+
+      {/* Status GPS Geofencing khusus Guru */}
+      {isGuru && geofenceEval.enforceGeofenceForGuru && (
+        <div
+          role="status"
+          className={`mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border px-5 py-4 shadow-sm ${
+            gpsState?.coords && geofenceEval.withinGeofence
+              ? "border-emerald-200 bg-brand-light/70 text-brand-dark"
+              : "border-red-200 bg-red-50 text-red-900"
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <span
+              className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                gpsState?.coords && geofenceEval.withinGeofence
+                  ? "bg-brand text-white"
+                  : "bg-red-600 text-white"
+              }`}
+            >
+              {gpsState?.coords && geofenceEval.withinGeofence ? (
+                <MapPin size={20} />
+              ) : (
+                <Lock size={19} />
+              )}
+            </span>
+            <div>
+              <p className="text-sm font-bold">
+                {gpsState?.coords && geofenceEval.withinGeofence
+                  ? "Lokasi Terverifikasi — Di Dalam Area Sekolah"
+                  : gpsState?.coords
+                  ? "Anda Berada di Luar Jangkauan Sekolah"
+                  : "Lokasi GPS Belum Terdeteksi — Scan Presensi Dikunci"}
+              </p>
+              <p className="mt-0.5 text-xs opacity-85">
+                {gpsState?.coords && geofenceEval.withinGeofence ? (
+                  <>
+                    Jarak Anda <strong>{formatDistance(geofenceEval.distanceMeters)}</strong> dari titik pusat MA Sirnamiskin (batas radius{" "}
+                    <strong>{formatDistance(geofenceEval.radiusMeters)}</strong>). Fitur Scan Presensi aktif.
+                  </>
+                ) : gpsState?.coords ? (
+                  <>
+                    Jarak Anda saat ini{" "}
+                    <strong>{formatDistance(geofenceEval.distanceMeters)}</strong> dari titik sekolah MA Sirnamiskin (batas maksimal{" "}
+                    <strong>{formatDistance(geofenceEval.radiusMeters)}</strong>). Anda tetap dapat mengakses Dashboard & Laporan, namun fitur Scan Presensi dikunci hingga Anda berada di dalam area sekolah.
+                  </>
+                ) : (
+                  gpsState?.error ||
+                  "Aktifkan izin lokasi (GPS) pada browser untuk memverifikasi apakah Anda berada di dalam area sekolah."
+                )}
+              </p>
+              {gpsState?.coords && (
+                <p className="mt-1 font-mono text-[11px] opacity-70">
+                  Koordinat Anda: {gpsState.coords.lat.toFixed(6)}, {gpsState.coords.lng.toFixed(6)}
+                  {gpsState.accuracy ? ` (±${gpsState.accuracy} m)` : ""}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={gpsState?.loading}
+            onClick={() => refreshGpsPosition(user)}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold shadow-sm transition-colors disabled:opacity-60 ${
+              gpsState?.coords && geofenceEval.withinGeofence
+                ? "bg-white text-brand-dark hover:bg-brand-surface"
+                : "bg-red-600 text-white hover:bg-red-700"
+            }`}
+          >
+            <RefreshCw size={14} className={gpsState?.loading ? "animate-spin" : ""} />
+            {gpsState?.loading ? "Mengecek GPS..." : "Perbarui Lokasi GPS"}
+          </button>
+        </div>
       )}
 
       {!loading && todayData && (
@@ -623,8 +735,37 @@ export default function ScanPresensi() {
               </span>
             </div>
 
+            {/* Overlay Terkunci karena di Luar Radius GPS */}
+            {isScanLockedByGps && (
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-brand-dark/95 p-6 text-center">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-red-500/20 text-red-300">
+                  <Lock size={24} />
+                </span>
+                <p className="mt-3 text-base font-bold text-white">
+                  {gpsState?.coords
+                    ? "Anda Berada di Luar Jangkauan Sekolah"
+                    : "Verifikasi Lokasi GPS Diperlukan"}
+                </p>
+                <p className="mt-1.5 max-w-md text-xs leading-relaxed text-white/75">
+                  {gpsState?.coords
+                    ? `Jarak Anda ${formatDistance(geofenceEval.distanceMeters)} dari MA Sirnamiskin (batas radius ${formatDistance(geofenceEval.radiusMeters)}). Kamera & pemindaian wajah dinonaktifkan.`
+                    : gpsState?.error ||
+                      "Izinkan akses lokasi (GPS) di browser untuk membuka fitur kamera dan Scan Presensi."}
+                </p>
+                <button
+                  type="button"
+                  disabled={gpsState?.loading}
+                  onClick={() => refreshGpsPosition(user)}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-60"
+                >
+                  <RefreshCw size={14} className={gpsState?.loading ? "animate-spin" : ""} />
+                  {gpsState?.loading ? "Mengecek Lokasi..." : "Cek Ulang Lokasi GPS"}
+                </button>
+              </div>
+            )}
+
             {/* Error Izin / Perangkat Kamera */}
-            {cameraError && (
+            {cameraError && !isScanLockedByGps && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-brand-dark/95 p-6 text-center">
                 <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-warn-bg text-warn-text">
                   <AlertTriangle size={24} />
@@ -660,8 +801,9 @@ export default function ScanPresensi() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={isScanLockedByGps}
                 onClick={() => (cameraOn ? stopCameraStream() : startCamera())}
-                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   cameraOn
                     ? "bg-red-600 hover:bg-red-700"
                     : "bg-brand hover:bg-brand-dark"
@@ -673,15 +815,15 @@ export default function ScanPresensi() {
 
               <button
                 type="button"
-                disabled={scanningNow}
+                disabled={scanningNow || isScanLockedByGps}
                 onClick={() => executeRecognition()}
-                className="inline-flex items-center gap-2 rounded-xl bg-brand-light px-4 py-2.5 text-sm font-semibold text-brand-dark transition-colors hover:bg-brand-light/80 disabled:opacity-60"
+                className="inline-flex items-center gap-2 rounded-xl bg-brand-light px-4 py-2.5 text-sm font-semibold text-brand-dark transition-colors hover:bg-brand-light/80 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Sparkles size={16} className="text-brand" />
                 {scanningNow ? "Memverifikasi..." : "Pindai Wajah Sekarang"}
               </button>
 
-              {cameraOn && (
+              {cameraOn && !isScanLockedByGps && (
                 <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-brand-dark">
                   <input
                     type="checkbox"

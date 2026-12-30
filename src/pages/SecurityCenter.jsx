@@ -106,7 +106,7 @@ export default function SecurityCenter() {
 
   const rawEncryptedSample = useMemo(() => {
     try {
-      const raw = localStorage.getItem("sikece_admin_v1_students");
+      const raw = localStorage.getItem("sikece_live_v2_students");
       if (!raw) return null;
       const list = JSON.parse(raw);
       return Array.isArray(list) && list.length > 0 ? list[0] : null;
@@ -665,7 +665,7 @@ export default function SecurityCenter() {
                 </h2>
                 <p className="text-xs text-brand-dark/60">
                   Setiap entri terikat ke hash entri sebelumnya. Coba ubah satu huruf di{" "}
-                  <code>localStorage[&quot;sikece_admin_v1_audit_logs_chain&quot;]</code> lalu klik Verifikasi!
+                  <code>localStorage[&quot;sikece_live_v2_audit_logs_chain&quot;]</code> lalu klik Verifikasi!
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">

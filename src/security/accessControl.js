@@ -34,6 +34,7 @@ export const ROLE_PERMISSIONS = {
     "security:view",
     "audit:view",
     "audit:verify",
+    "gps:monitor",
   ],
   [ROLES.GURU]: [
     "dashboard:view",
@@ -65,6 +66,7 @@ export const ACTION_LABELS = {
   "security:view": "Lihat Security Center",
   "audit:view": "Lihat Audit Trail",
   "audit:verify": "Verifikasi Integritas Audit",
+  "gps:monitor": "Monitoring GPS Guru",
 };
 
 /**
@@ -147,9 +149,30 @@ export function evaluateAccess(user, action, resource = {}, env = {}) {
     };
   }
 
+  // 4. ABAC Location / Geofencing Check khusus Guru untuk scan:operate
+  if (
+    action === "scan:operate" &&
+    user.role === ROLES.GURU &&
+    env?.geofenceChecked &&
+    !env.withinGeofence
+  ) {
+    const distText =
+      env.distanceMeters !== null && env.distanceMeters !== undefined
+        ? ` (jarak Anda ${env.distanceMeters} m, batas radius ${env.radiusMeters || 400} m)`
+        : "";
+    return {
+      allowed: false,
+      ruleType: "ABAC",
+      reason: `Anda berada di luar jangkauan sekolah${distText}. Fitur Scan Presensi dikunci sampai Anda berada di area sekolah.`,
+    };
+  }
+
   return {
     allowed: true,
-    ruleType: resource?.className || env?.hour !== undefined ? "ABAC" : "RBAC",
+    ruleType:
+      resource?.className || env?.hour !== undefined || env?.geofenceChecked
+        ? "ABAC"
+        : "RBAC",
     reason: `Diizinkan oleh kebijakan ${user.role} (${attrs.department}, Clearance L${attrs.clearanceLevel}).`,
   };
 }
