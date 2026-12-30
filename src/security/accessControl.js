@@ -76,14 +76,18 @@ export function resolveUserAttributes(user) {
   if (!user) return null;
   if (user.role === ROLES.ADMIN) {
     return {
-      assignedClasses: user.assignedClasses || ["*"],
+      assignedClasses: Array.isArray(user.assignedClasses)
+        ? user.assignedClasses
+        : ["*"],
       department: user.department || "Tata Usaha",
       clearanceLevel: user.clearanceLevel ?? 3,
       mfaEnabled: user.mfaEnabled ?? true,
     };
   }
   return {
-    assignedClasses: user.assignedClasses || ["XI-IPA"],
+    assignedClasses: Array.isArray(user.assignedClasses)
+      ? user.assignedClasses
+      : [],
     department: user.department || "Akademik",
     clearanceLevel: user.clearanceLevel ?? 1,
     mfaEnabled: user.mfaEnabled ?? false,

@@ -49,7 +49,11 @@ function mapDbUserRow(row) {
     role: row.role,
     position: row.position || row.role,
     department: row.department,
-    assignedClasses: Array.isArray(row.assigned_classes) ? row.assigned_classes : ["*"],
+    assignedClasses: Array.isArray(row.assigned_classes)
+      ? row.assigned_classes
+      : row.role === "Admin"
+      ? ["*"]
+      : [],
     clearanceLevel: row.clearance_level ?? 1,
     mfaEnabled: Boolean(row.mfa_enabled),
     email: row.email || "",

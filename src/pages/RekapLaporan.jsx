@@ -19,12 +19,15 @@ import Avatar from "../components/Avatar";
 import EmptyState from "../components/ui/EmptyState";
 import { TableSkeleton } from "../components/ui/Skeleton";
 import { attendanceApi, classesApi, settingsApi } from "../services/api";
+import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { exportToCSV, triggerPrintReport } from "../utils/exportUtils";
 import { getTodayISO } from "../utils/attendanceUtils";
 
 export default function RekapLaporan() {
+  const { user } = useAuth();
   const { showToast } = useToast();
+  const isGuru = user?.role === "Guru";
 
   const currentMonth = getTodayISO(0).slice(0, 7);
   const [loading, setLoading] = useState(true);
@@ -197,7 +200,9 @@ export default function RekapLaporan() {
             onChange={(e) => setClassFilter(e.target.value)}
             className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-brand-dark outline-none focus:border-brand"
           >
-            <option value="Semua Kelas">Semua Kelas</option>
+            <option value="Semua Kelas">
+              {isGuru ? "Semua Kelas Ampuan" : "Semua Kelas"}
+            </option>
             {classes.map((c) => (
               <option key={c.id} value={c.name}>
                 Kelas {c.name}

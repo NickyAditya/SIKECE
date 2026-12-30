@@ -24,8 +24,17 @@ import {
   getBrowserPosition,
 } from "../utils/geoUtils";
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function createPinIcon(color, labelText = "") {
-  const safeLabel = String(labelText || "").replace(/[<>&"]/g, "");
+  const safeLabel = escapeHtml(labelText);
   return L.divIcon({
     className: "sikece-leaflet-pin",
     html: `
@@ -234,17 +243,22 @@ export default function MonitoringGps() {
 
       const classesText = Array.isArray(loc.assignedClasses)
         ? loc.assignedClasses.join(", ")
-        : "XI-IPA";
+        : "-";
+
+      const safeName = escapeHtml(loc.name || loc.username || "Guru");
+      const safePosition = escapeHtml(loc.position || loc.role || "Guru");
+      const safeClasses = escapeHtml(classesText);
+      const safeUpdatedAt = escapeHtml(loc.updatedAt || "-");
 
       const popupHtml = `
         <div style="font-size:12px;line-height:1.55;min-width:210px;">
-          <div style="font-weight:800;color:#173528;font-size:13px;">${loc.name}</div>
-          <div style="color:#475569;margin-bottom:4px;">${loc.position || loc.role} · Kelas ${classesText}</div>
+          <div style="font-weight:800;color:#173528;font-size:13px;">${safeName}</div>
+          <div style="color:#475569;margin-bottom:4px;">${safePosition} · Kelas ${safeClasses}</div>
           <div>Status: ${statusBadge}</div>
-          <div>Jarak dari sekolah: <strong>${formatDistance(loc.distanceMeters)}</strong></div>
+          <div>Jarak dari sekolah: <strong>${escapeHtml(formatDistance(loc.distanceMeters))}</strong></div>
           <div>Koordinat: <code>${Number(loc.lat).toFixed(6)}, ${Number(loc.lng).toFixed(6)}</code></div>
           ${loc.accuracy ? `<div>Akurasi GPS: ±${Math.round(loc.accuracy)} m</div>` : ""}
-          <div style="color:#64748b;font-size:11px;margin-top:4px;">Update terakhir: ${loc.updatedAt || "-"}</div>
+          <div style="color:#64748b;font-size:11px;margin-top:4px;">Update terakhir: ${safeUpdatedAt}</div>
         </div>
       `;
 
@@ -635,9 +649,9 @@ export default function MonitoringGps() {
                       <p className="font-bold text-brand-dark">{loc.name}</p>
                       <p className="text-[11px] text-brand-dark/60">
                         {loc.position || loc.role} · Kelas{" "}
-                        {Array.isArray(loc.assignedClasses)
+                        {Array.isArray(loc.assignedClasses) && loc.assignedClasses.length > 0
                           ? loc.assignedClasses.join(", ")
-                          : "XI-IPA"}
+                          : "-"}
                       </p>
                     </td>
                     <td className="py-3 pr-3">

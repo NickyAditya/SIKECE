@@ -7,7 +7,6 @@ import {
   Lock,
   User,
   ArrowRight,
-  ShieldCheck,
   HelpCircle,
   Phone,
   Mail,
@@ -21,11 +20,6 @@ import {
   startOAuthLogin,
 } from "../security/oidcProvider";
 import { checkLoginRateLimit } from "../security/rateLimit";
-
-const DEMO_ACCOUNTS = [
-  { label: "Admin", username: "admin", password: "admin123", desc: "Akses penuh seluruh kelas" },
-  { label: "Guru", username: "guru", password: "guru123", desc: "Wali Kelas XI-IPA" },
-];
 
 export default function LoginAdmin() {
   const { isAuthenticated } = useAuth();
@@ -51,7 +45,7 @@ export default function LoginAdmin() {
     setErrorMsg("");
 
     if (!identifier.trim() || !password) {
-      setErrorMsg("Username/NIP dan kata sandi wajib diisi.");
+      setErrorMsg("Email, username, atau NIP serta kata sandi wajib diisi.");
       return;
     }
 
@@ -82,12 +76,6 @@ export default function LoginAdmin() {
       setErrorMsg(err.message || "Gagal masuk. Periksa kembali kredensial Anda.");
       setSubmitting(false);
     }
-  };
-
-  const applyDemo = (acc) => {
-    setIdentifier(acc.username);
-    setPassword(acc.password);
-    setErrorMsg("");
   };
 
   return (
@@ -133,7 +121,7 @@ export default function LoginAdmin() {
                 htmlFor="login-identifier"
                 className="mb-1.5 block text-xs font-semibold text-brand-dark"
               >
-                Username atau NIP
+                Username, Email, atau NIP
               </label>
               <div className="relative">
                 <User
@@ -146,7 +134,7 @@ export default function LoginAdmin() {
                   autoComplete="username"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="Contoh: admin atau NIP"
+                  placeholder="Masukkan username, email, atau NIP"
                   className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-brand-dark outline-none transition-colors focus:border-brand focus:ring-2 focus:ring-brand/15"
                 />
               </div>
@@ -211,32 +199,6 @@ export default function LoginAdmin() {
               )}
             </button>
           </form>
-
-          {/* Akun Demo Siap Klik (Admin & Guru) */}
-          <div className="mt-6 border-t border-slate-100 pt-4">
-            <p className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-brand-dark/55">
-              <ShieldCheck size={14} className="text-brand" />
-              Akun Demo Pengujian (Klik untuk mengisi)
-            </p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.username}
-                  type="button"
-                  onClick={() => applyDemo(acc)}
-                  className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-brand-surface/60 px-3 py-2.5 text-left transition-colors hover:border-brand/40 hover:bg-brand-light/60"
-                >
-                  <div>
-                    <p className="text-xs font-bold text-brand-dark">{acc.label}</p>
-                    <p className="text-[11px] text-brand-dark/60">{acc.desc}</p>
-                  </div>
-                  <span className="rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-brand">
-                    {acc.username}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
 
         <p className="mt-5 text-center text-xs text-brand-dark/50">

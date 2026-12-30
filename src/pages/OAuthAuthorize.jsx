@@ -16,11 +16,6 @@ import {
 } from "../security/oidcProvider";
 import { checkLoginRateLimit } from "../security/rateLimit";
 
-const DEMO_OIDC_USERS = [
-  { label: "Admin", username: "admin", pass: "admin123", scopeInfo: "Full Access (L3)" },
-  { label: "Guru (XI-IPA)", username: "guru", pass: "guru123", scopeInfo: "Scoped ABAC (L1)" },
-];
-
 export default function OAuthAuthorize() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -177,7 +172,7 @@ export default function OAuthAuthorize() {
                   type="text"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="admin / guru"
+                  placeholder="Masukkan username, email, atau NIP"
                   className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3.5 text-sm text-brand-dark outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
                 />
               </div>
@@ -227,29 +222,6 @@ export default function OAuthAuthorize() {
               {submitting ? "Menerbitkan Authorization Code..." : "Izinkan & Lanjutkan (OIDC)"}
             </button>
           </form>
-
-          <div className="mt-5 border-t border-slate-100 pt-4">
-            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-brand-dark/55">
-              Pilih Akun Aktor Pengujian OIDC
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {DEMO_OIDC_USERS.map((u) => (
-                <button
-                  key={u.username}
-                  type="button"
-                  onClick={() => {
-                    setIdentifier(u.username);
-                    setPassword(u.pass);
-                    setErrorMsg("");
-                  }}
-                  className="rounded-xl border border-slate-200/80 bg-brand-surface/60 px-2.5 py-2 text-left transition-colors hover:border-brand/40 hover:bg-brand-light/60"
-                >
-                  <p className="text-xs font-bold text-brand-dark">{u.label}</p>
-                  <p className="text-[10px] text-brand-dark/60">{u.scopeInfo}</p>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       </div>
     </div>

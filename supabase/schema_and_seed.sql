@@ -80,23 +80,34 @@ CREATE TABLE IF NOT EXISTS public.revoked_tokens (
 );
 
 -- ============================================================================
--- Seed Users (Admin, Operator TU, Guru)
+-- Seed Users (1 Admin & 2 Guru — pembagian 4 kelas dari classes.json)
 -- ============================================================================
 INSERT INTO public.users (id, username, nip, name, role, position, department, assigned_classes, clearance_level, mfa_enabled, email, active, password_hash)
 VALUES
   ('usr-1', 'admin', '198904122015032001', 'Dewi Nurhayati, S.Pd.', 'Admin', 'Kepala Staf TU & Admin SIKECE', 'Tata Usaha', '["*"]'::jsonb, 3, TRUE, 'dewi.nurhayati@masirnamiskin.sch.id', TRUE, 'admin123'),
-  ('usr-2', 'operator', '199508102022011004', 'Rafi Syahrulfallah', 'Operator TU', 'Operator Presensi & Data Siswa', 'Operasional', '["*"]'::jsonb, 2, FALSE, 'operator.tu@masirnamiskin.sch.id', TRUE, 'operator123'),
-  ('usr-3', 'guru', '198702152014021002', 'Ust. Hendra Wijaya, S.Si.', 'Guru', 'Wali Kelas XI-IPA', 'Akademik', '["XI-IPA"]'::jsonb, 1, FALSE, 'hendra.wijaya@masirnamiskin.sch.id', TRUE, 'guru123')
-ON CONFLICT (id) DO NOTHING;
+  ('usr-3', 'guru1', '198702152014021002', 'Ust. Hendra Wijaya, S.Si.', 'Guru', 'Wali Kelas XI-IPA & Pengampu X-A', 'Akademik', '["XI-IPA", "X-A"]'::jsonb, 1, FALSE, 'hendra.wijaya@masirnamiskin.sch.id', TRUE, 'guru123'),
+  ('usr-4', 'guru2', '199106182018032005', 'Siti Rahmawati, M.Pd.', 'Guru', 'Wali Kelas XII-IPS & Pengampu X-B', 'Akademik', '["X-B", "XII-IPS"]'::jsonb, 1, FALSE, 'siti.rahmawati@masirnamiskin.sch.id', TRUE, 'guru234')
+ON CONFLICT (id) DO UPDATE SET
+  username = EXCLUDED.username,
+  nip = EXCLUDED.nip,
+  name = EXCLUDED.name,
+  role = EXCLUDED.role,
+  position = EXCLUDED.position,
+  department = EXCLUDED.department,
+  assigned_classes = EXCLUDED.assigned_classes,
+  clearance_level = EXCLUDED.clearance_level,
+  mfa_enabled = EXCLUDED.mfa_enabled,
+  email = EXCLUDED.email,
+  active = EXCLUDED.active;
 
 -- ============================================================================
--- Seed Classes
+-- Seed Classes (diselaraskan dengan sikece-backend/data/classes.json)
 -- ============================================================================
 INSERT INTO public.classes (id, name, grade, homeroom_teacher, academic_year, semester)
 VALUES
+  ('cls-xi-ipa', 'XI-IPA', 'XI', 'Ust. Hendra Wijaya, S.Si.', '2026/2027', 'Ganjil'),
   ('cls-xa', 'X-A', 'X', 'Dewi Nurhayati, S.Pd.', '2026/2027', 'Ganjil'),
   ('cls-xb', 'X-B', 'X', 'M. Ridwan Fauzi, S.Pd.I.', '2026/2027', 'Ganjil'),
-  ('cls-xi-ipa', 'XI-IPA', 'XI', 'Ust. Hendra Wijaya, S.Si.', '2026/2027', 'Ganjil'),
   ('cls-xii-ips', 'XII-IPS', 'XII', 'Siti Rahmawati, M.Pd.', '2026/2027', 'Ganjil')
 ON CONFLICT (id) DO NOTHING;
 

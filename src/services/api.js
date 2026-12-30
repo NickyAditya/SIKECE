@@ -178,7 +178,9 @@ async function readUsersFromStoreOrDb() {
             department: row.department,
             assignedClasses: Array.isArray(row.assigned_classes)
               ? row.assigned_classes
-              : ["*"],
+              : row.role === "Admin"
+              ? ["*"]
+              : [],
             clearanceLevel: row.clearance_level ?? 1,
             mfaEnabled: Boolean(row.mfa_enabled),
             email: row.email || "",
@@ -586,14 +588,22 @@ export const authApi = {
 // ============================================================================
 export const attendanceApi = {
   async getToday(params = {}) {
-    const query = params.className
-      ? `?class=${encodeURIComponent(params.className)}`
-      : "";
-    return requestWithFallback(
+    const currentUser = getStoredUser();
+    const requestedClass = params.className || "Semua Kelas";
+    await enforceAccessOrThrow(
+      currentUser,
+      "attendance:read",
+      requestedClass !== "Semua Kelas" ? { className: requestedClass } : {},
+    );
+
+    const query =
+      requestedClass && requestedClass !== "Semua Kelas"
+        ? `?class=${encodeURIComponent(requestedClass)}`
+        : "";
+    const data = await requestWithFallback(
       `/attendance/today${query}`,
       { method: "GET" },
       async () => {
-        const currentUser = getStoredUser();
         const today = getTodayISO(0);
         const students = filterByAbacScope(
           currentUser,
@@ -607,8 +617,8 @@ export const attendanceApi = {
         const settings = await readDecryptedSettings();
 
         const filteredStudents =
-          params.className && params.className !== "Semua Kelas"
-            ? students.filter((s) => s.className === params.className)
+          requestedClass !== "Semua Kelas"
+            ? students.filter((s) => s.className === requestedClass)
             : students;
 
         const allowedNis = new Set(filteredStudents.map((s) => s.nis));
@@ -631,12 +641,51 @@ export const attendanceApi = {
         };
       },
     );
+
+    // Pastikan respons live FastAPI tetap tersaring sesuai ABAC assignedClasses Guru
+    if (currentUser?.role === "Guru") {
+      const scopedRecords = filterByAbacScope(
+        currentUser,
+        Array.isArray(data?.records) ? data.records : [],
+        "className",
+      );
+      const scopedWaiting = filterByAbacScope(
+        currentUser,
+        Array.isArray(data?.waitingStudents) ? data.waitingStudents : [],
+        "className",
+      );
+      const scopedStudentsMap = new Map();
+      scopedWaiting.forEach((s) => scopedStudentsMap.set(s.nis, s));
+      scopedRecords.forEach((r) => {
+        if (!scopedStudentsMap.has(r.nis)) {
+          scopedStudentsMap.set(r.nis, {
+            nis: r.nis,
+            className: r.className,
+            active: true,
+          });
+        }
+      });
+      return {
+        ...data,
+        records: scopedRecords,
+        waitingStudents: scopedWaiting,
+        summary: getAttendanceSummary(
+          Array.from(scopedStudentsMap.values()),
+          scopedRecords,
+        ),
+      };
+    }
+
+    return data;
   },
 
-  async recognizeFace(formData, { gpsCoords = null } = {}) {
+  async recognizeFace(formData, { gpsCoords = null, className = null } = {}) {
     const currentUser = getStoredUser();
 
     if (currentUser?.role === "Guru") {
+      if (className && className !== "Semua Kelas") {
+        await enforceAccessOrThrow(currentUser, "scan:operate", { className });
+      }
       const cfg = await settingsApi.getSettings().catch(() => DEFAULT_GEOFENCE);
       const enforce =
         cfg?.enforceGeofenceForGuru !== undefined
@@ -665,7 +714,9 @@ export const attendanceApi = {
           }
         );
       }
+      const attrs = resolveUserAttributes(currentUser);
       formData.append("role", "Guru");
+      formData.append("allowedClasses", JSON.stringify(attrs?.assignedClasses || []));
       if (gpsCoords?.lat !== undefined && gpsCoords?.lng !== undefined) {
         formData.append("lat", String(gpsCoords.lat));
         formData.append("lng", String(gpsCoords.lng));
@@ -700,15 +751,44 @@ export const attendanceApi = {
       throw new Error(payload.detail || payload.message || `Gagal memindai wajah (${response.status}).`);
     }
 
+    // Validasi ulang cakupan kelas siswa hasil scan untuk role Guru (defense-in-depth)
+    const matchedClass = payload.record?.className || payload.student?.className;
+    if (currentUser?.role === "Guru" && matchedClass) {
+      await enforceAccessOrThrow(currentUser, "scan:operate", {
+        className: matchedClass,
+      });
+    }
+
     await appendAudit(
       "Scan Presensi Face Recognition",
       `${payload.record?.name || "-"} (${payload.record?.nis || "-"}) terdeteksi dengan skor ${payload.confidence ?? "-"}.`,
-      { resource: `attendance:${payload.record?.className || "XI-IPA"}` }
+      { resource: `attendance:${matchedClass || "-"}` }
     );
     return payload;
   },
 
   async recordManual({ nis, date, time, status, note = "" }) {
+    const currentUser = getStoredUser();
+    await enforceAccessOrThrow(currentUser, "attendance:manual");
+
+    const allStudents = await requestWithFallback(
+      "/students",
+      { method: "GET" },
+      readDecryptedStudents,
+    );
+    const targetStudent = (Array.isArray(allStudents) ? allStudents : []).find(
+      (s) => s.nis === nis,
+    );
+    if (!targetStudent) {
+      throw new Error("Data murid tidak ditemukan.");
+    }
+    await enforceAccessOrThrow(
+      currentUser,
+      "attendance:manual",
+      { className: targetStudent.className },
+      { overrideReason: note },
+    );
+
     return requestWithFallback(
       "/attendance/manual",
       {
@@ -716,17 +796,7 @@ export const attendanceApi = {
         body: JSON.stringify({ nis, date, time, status, note }),
       },
       async () => {
-        const currentUser = getStoredUser();
-        const students = await readDecryptedStudents();
-        const student = students.find((s) => s.nis === nis);
-        if (!student) throw new Error("Data murid tidak ditemukan.");
-
-        await enforceAccessOrThrow(
-          currentUser,
-          "attendance:manual",
-          { className: student.className },
-          { overrideReason: note },
-        );
+        const student = targetStudent;
 
         const allRecords = readStore(
           "attendance",
@@ -784,11 +854,32 @@ export const attendanceApi = {
   },
 
   async getHistory(params = {}) {
-    return requestWithFallback(
-      "/attendance/history",
+    const currentUser = getStoredUser();
+    await enforceAccessOrThrow(
+      currentUser,
+      "attendance:read",
+      params.className && params.className !== "Semua Kelas"
+        ? { className: params.className }
+        : {},
+    );
+
+    const qs = new URLSearchParams();
+    if (params.startDate) qs.set("startDate", params.startDate);
+    if (params.endDate) qs.set("endDate", params.endDate);
+    if (params.className && params.className !== "Semua Kelas") {
+      qs.set("className", params.className);
+    }
+    if (params.status && params.status !== "Semua Status") {
+      qs.set("status", params.status);
+    }
+    if (params.nis) qs.set("nis", params.nis);
+    if (params.query) qs.set("query", params.query);
+    const queryStr = qs.toString() ? `?${qs.toString()}` : "";
+
+    const data = await requestWithFallback(
+      `/attendance/history${queryStr}`,
       { method: "GET" },
       async () => {
-        const currentUser = getStoredUser();
         const allRecords = readStore(
           "attendance",
           buildInitialAttendanceRecords,
@@ -828,6 +919,12 @@ export const attendanceApi = {
         return list;
       },
     );
+
+    return filterByAbacScope(
+      currentUser,
+      Array.isArray(data) ? data : [],
+      "className",
+    );
   },
 
   async getRecap({
@@ -835,15 +932,23 @@ export const attendanceApi = {
     period = "bulan",
     month = "",
   } = {}) {
-    return requestWithFallback(
-      "/attendance/recap",
+    const currentUser = getStoredUser();
+    await enforceAccessOrThrow(
+      currentUser,
+      "recap:read",
+      className && className !== "Semua Kelas" ? { className } : {},
+    );
+
+    const qs = new URLSearchParams();
+    if (className) qs.set("className", className);
+    if (period) qs.set("period", period);
+    if (month) qs.set("month", month);
+    const queryStr = qs.toString() ? `?${qs.toString()}` : "";
+
+    const data = await requestWithFallback(
+      `/attendance/recap${queryStr}`,
       { method: "GET" },
       async () => {
-        const currentUser = getStoredUser();
-        if (className && className !== "Semua Kelas") {
-          await enforceAccessOrThrow(currentUser, "recap:read", { className });
-        }
-
         const students = filterByAbacScope(
           currentUser,
           await readDecryptedStudents(),
@@ -921,74 +1026,162 @@ export const attendanceApi = {
         };
       },
     );
+
+    if (currentUser?.role === "Guru") {
+      return {
+        ...data,
+        rows: filterByAbacScope(
+          currentUser,
+          Array.isArray(data?.rows) ? data.rows : [],
+          "className",
+        ),
+        disciplinaryWatch: filterByAbacScope(
+          currentUser,
+          Array.isArray(data?.disciplinaryWatch) ? data.disciplinaryWatch : [],
+          "className",
+        ),
+      };
+    }
+
+    return data;
   },
 
   async getDashboardOverview() {
-    return requestWithFallback("/attendance/overview", { method: "GET" }, async () => {
-      const currentUser = getStoredUser();
-      const today = getTodayISO(0);
-      const students = filterByAbacScope(currentUser, await readDecryptedStudents(), "className");
-      const allRecords = filterByAbacScope(
-        currentUser,
-        readStore("attendance", buildInitialAttendanceRecords),
-        "className"
-      );
-      const settings = await readDecryptedSettings();
-      const classes = filterByAbacScope(currentUser, readStore("classes", initialClasses), "name");
+    const currentUser = getStoredUser();
+    await enforceAccessOrThrow(currentUser, "dashboard:view");
 
-      const todayRecords = allRecords
-        .filter((r) => r.date === today)
-        .sort((a, b) => (a.time < b.time ? 1 : -1));
-      const summary = getAttendanceSummary(students, todayRecords);
-      const recordedNis = new Set(todayRecords.map((r) => r.nis));
-      const waitingStudents = students.filter(
-        (s) => s.active !== false && !recordedNis.has(s.nis)
-      );
+    const data = await requestWithFallback(
+      "/attendance/overview",
+      { method: "GET" },
+      async () => {
+        const today = getTodayISO(0);
+        const students = filterByAbacScope(
+          currentUser,
+          await readDecryptedStudents(),
+          "className",
+        );
+        const allRecords = filterByAbacScope(
+          currentUser,
+          readStore("attendance", buildInitialAttendanceRecords),
+          "className",
+        );
+        const settings = await readDecryptedSettings();
+        const classes = filterByAbacScope(
+          currentUser,
+          readStore("classes", initialClasses),
+          "name",
+        );
 
-      const classSummaries = classes.map((cls) => {
-        const classStudents = students.filter(
-          (s) => s.active !== false && s.className === cls.name,
+        const todayRecords = allRecords
+          .filter((r) => r.date === today)
+          .sort((a, b) => (a.time < b.time ? 1 : -1));
+        const summary = getAttendanceSummary(students, todayRecords);
+        const recordedNis = new Set(todayRecords.map((r) => r.nis));
+        const waitingStudents = students.filter(
+          (s) => s.active !== false && !recordedNis.has(s.nis),
         );
-        const classNis = new Set(classStudents.map((s) => s.nis));
-        const classTodayRecords = todayRecords.filter((r) =>
-          classNis.has(r.nis),
-        );
-        const clsSummary = getAttendanceSummary(
-          classStudents,
-          classTodayRecords,
-        );
+
+        const classSummaries = classes.map((cls) => {
+          const classStudents = students.filter(
+            (s) => s.active !== false && s.className === cls.name,
+          );
+          const classNis = new Set(classStudents.map((s) => s.nis));
+          const classTodayRecords = todayRecords.filter((r) =>
+            classNis.has(r.nis),
+          );
+          const clsSummary = getAttendanceSummary(
+            classStudents,
+            classTodayRecords,
+          );
+          return {
+            id: cls.id,
+            className: cls.name,
+            homeroomTeacher: cls.homeroomTeacher || "—",
+            total: clsSummary.total,
+            attended: clsSummary.attended,
+            onTime: clsSummary.onTime,
+            late: clsSummary.late,
+            absentExcused: clsSummary.izin + clsSummary.sakit + clsSummary.alpa,
+            izin: clsSummary.izin,
+            sakit: clsSummary.sakit,
+            alpa: clsSummary.alpa,
+            pending: clsSummary.pending,
+            rate: clsSummary.rate,
+          };
+        });
+
+        const unregisteredFaceCount = students.filter(
+          (s) => s.faceStatus !== "registered",
+        ).length;
+
         return {
-          id: cls.id,
-          className: cls.name,
-          homeroomTeacher: cls.homeroomTeacher || "—",
-          total: clsSummary.total,
-          attended: clsSummary.attended,
-          onTime: clsSummary.onTime,
-          late: clsSummary.late,
-          absentExcused: clsSummary.izin + clsSummary.sakit + clsSummary.alpa,
-          izin: clsSummary.izin,
-          sakit: clsSummary.sakit,
-          alpa: clsSummary.alpa,
-          pending: clsSummary.pending,
-          rate: clsSummary.rate,
+          date: today,
+          settings,
+          summary,
+          classes,
+          classSummaries,
+          todayRecords,
+          waitingStudents,
+          unregisteredFaceCount,
         };
-      });
+      },
+    );
 
-      const unregisteredFaceCount = students.filter(
-        (s) => s.faceStatus !== "registered",
-      ).length;
+    // Pastikan ringkasan & daftar dashboard live FastAPI tersaring sesuai ABAC Guru
+    if (currentUser?.role === "Guru") {
+      const scopedClasses = filterByAbacScope(
+        currentUser,
+        Array.isArray(data?.classes) ? data.classes : [],
+        "name",
+      );
+      const scopedClassSummaries = filterByAbacScope(
+        currentUser,
+        Array.isArray(data?.classSummaries) ? data.classSummaries : [],
+        "className",
+      );
+      const scopedTodayRecords = filterByAbacScope(
+        currentUser,
+        Array.isArray(data?.todayRecords) ? data.todayRecords : [],
+        "className",
+      );
+      const scopedWaitingStudents = filterByAbacScope(
+        currentUser,
+        Array.isArray(data?.waitingStudents) ? data.waitingStudents : [],
+        "className",
+      );
+
+      const totals = scopedClassSummaries.reduce(
+        (acc, cs) => ({
+          total: acc.total + (cs.total || 0),
+          attended: acc.attended + (cs.attended || 0),
+          onTime: acc.onTime + (cs.onTime || 0),
+          late: acc.late + (cs.late || 0),
+          izin: acc.izin + (cs.izin || 0),
+          sakit: acc.sakit + (cs.sakit || 0),
+          alpa: acc.alpa + (cs.alpa || 0),
+          pending: acc.pending + (cs.pending || 0),
+        }),
+        { total: 0, attended: 0, onTime: 0, late: 0, izin: 0, sakit: 0, alpa: 0, pending: 0 },
+      );
+      const rate =
+        totals.total === 0
+          ? 0
+          : Math.round((totals.attended / totals.total) * 1000) / 10;
 
       return {
-        date: today,
-        settings,
-        summary,
-        classes,
-        classSummaries,
-        todayRecords,
-        waitingStudents,
-        unregisteredFaceCount,
+        ...data,
+        classes: scopedClasses,
+        classSummaries: scopedClassSummaries,
+        todayRecords: scopedTodayRecords,
+        waitingStudents: scopedWaitingStudents,
+        summary: { ...totals, rate },
+        unregisteredFaceCount: scopedWaitingStudents.filter(
+          (s) => s.faceStatus !== "registered",
+        ).length,
       };
-    });
+    }
+
+    return data;
   },
 };
 
@@ -997,40 +1190,47 @@ export const attendanceApi = {
   // ============================================================================
   export const studentsApi = {
     async getAll() {
-      return requestWithFallback("/students", { method: "GET" }, async () => {
-        const currentUser = getStoredUser();
-        const students = await readDecryptedStudents();
-        return filterByAbacScope(currentUser, students, "className");
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "students:read");
+      const data = await requestWithFallback("/students", { method: "GET" }, async () => {
+        return readDecryptedStudents();
       });
-    },
-
-    async getByNis(nis) {
-      return requestWithFallback(
-        `/students/${encodeURIComponent(nis)}`,
-        { method: "GET" },
-        async () => {
-          const currentUser = getStoredUser();
-          const students = await readDecryptedStudents();
-          const found = students.find((s) => s.nis === nis);
-          if (!found) throw new Error(`Murid dengan NIS ${nis} tidak ditemukan.`);
-          await enforceAccessOrThrow(currentUser, "students:read", {
-            className: found.className,
-          });
-          return found;
-        },
+      return filterByAbacScope(
+        currentUser,
+        Array.isArray(data) ? data : [],
+        "className",
       );
     },
 
+    async getByNis(nis) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "students:read");
+      const found = await requestWithFallback(
+        `/students/${encodeURIComponent(nis)}`,
+        { method: "GET" },
+        async () => {
+          const students = await readDecryptedStudents();
+          const match = students.find((s) => s.nis === nis);
+          if (!match) throw new Error(`Murid dengan NIS ${nis} tidak ditemukan.`);
+          return match;
+        },
+      );
+      await enforceAccessOrThrow(currentUser, "students:read", {
+        className: found.className,
+      });
+      return found;
+    },
+
     async create(payload) {
+      const currentUser = getStoredUser();
+      const targetClass = payload.className || "X-A";
+      await enforceAccessOrThrow(currentUser, "students:write", {
+        className: targetClass,
+      });
       return requestWithFallback(
         "/students",
         { method: "POST", body: JSON.stringify(payload) },
         async () => {
-          const currentUser = getStoredUser();
-          const targetClass = payload.className || "X-A";
-          await enforceAccessOrThrow(currentUser, "students:write", {
-            className: targetClass,
-          });
 
           const students = await readDecryptedStudents();
           const cleanNis = (payload.nis || "").trim();
@@ -1074,6 +1274,12 @@ export const attendanceApi = {
     },
 
     async update(nis, payload) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(
+        currentUser,
+        "students:write",
+        payload.className ? { className: payload.className } : {},
+      );
       return requestWithFallback(
         `/students/${encodeURIComponent(nis)}`,
         { method: "PUT", body: JSON.stringify(payload) },
@@ -1141,6 +1347,8 @@ export const attendanceApi = {
     },
 
     async remove(nis) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "students:delete");
       return requestWithFallback(
         `/students/${encodeURIComponent(nis)}`,
         { method: "DELETE" },
@@ -1168,6 +1376,8 @@ export const attendanceApi = {
     },
 
     async uploadFaces(nis, faceSamples) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "students:faces");
       const formData = new FormData();
       formData.append("samples", JSON.stringify(faceSamples));
       return requestWithFallback(
@@ -1228,6 +1438,8 @@ export const attendanceApi = {
     },
 
     async importBulk(validRows) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "students:import");
       return requestWithFallback(
         "/students/import",
         { method: "POST", body: JSON.stringify({ students: validRows }) },
@@ -1270,14 +1482,20 @@ export const attendanceApi = {
 
   export const classesApi = {
     async getAll() {
-      return requestWithFallback("/classes", { method: "GET" }, () => {
-        const currentUser = getStoredUser();
-        const classes = readStore("classes", initialClasses);
-        return filterByAbacScope(currentUser, classes, "name");
+      const currentUser = getStoredUser();
+      const data = await requestWithFallback("/classes", { method: "GET" }, () => {
+        return readStore("classes", initialClasses);
       });
+      return filterByAbacScope(
+        currentUser,
+        Array.isArray(data) ? data : [],
+        "name",
+      );
     },
 
     async create(payload) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "classes:write");
       return requestWithFallback(
         "/classes",
         { method: "POST", body: JSON.stringify(payload) },
@@ -1313,6 +1531,8 @@ export const attendanceApi = {
     },
 
     async update(id, payload) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "classes:write");
       return requestWithFallback(
         `/classes/${encodeURIComponent(id)}`,
         { method: "PUT", body: JSON.stringify(payload) },
@@ -1369,6 +1589,8 @@ export const attendanceApi = {
     },
 
     async remove(id) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "classes:delete");
       return requestWithFallback(
         `/classes/${encodeURIComponent(id)}`,
         { method: "DELETE" },
@@ -1413,6 +1635,8 @@ export const attendanceApi = {
     },
 
     async updateSettings(payload) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "settings:write");
       return requestWithFallback(
         "/settings",
         { method: "PUT", body: JSON.stringify(payload) },
@@ -1442,6 +1666,8 @@ export const attendanceApi = {
     },
 
     async createHoliday(payload) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "settings:write");
       return requestWithFallback(
         "/holidays",
         { method: "POST", body: JSON.stringify(payload) },
@@ -1476,6 +1702,8 @@ export const attendanceApi = {
     },
 
     async deleteHoliday(id) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "settings:write");
       return requestWithFallback(
         `/holidays/${encodeURIComponent(id)}`,
         { method: "DELETE" },
@@ -1512,6 +1740,8 @@ export const attendanceApi = {
     },
 
     async createUser(payload) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "users:manage");
       return requestWithFallback(
         "/users",
         { method: "POST", body: JSON.stringify(payload) },
@@ -1582,6 +1812,8 @@ export const attendanceApi = {
     },
 
     async updateUser(id, payload) {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "users:manage");
       return requestWithFallback(
         `/users/${encodeURIComponent(id)}`,
         { method: "PUT", body: JSON.stringify(payload) },
@@ -1648,6 +1880,8 @@ export const attendanceApi = {
     },
 
     async getAuditLogs() {
+      const currentUser = getStoredUser();
+      await enforceAccessOrThrow(currentUser, "audit:view");
       return requestWithFallback("/audit-logs", { method: "GET" }, async () => {
         return getAuditTrail();
       });
@@ -1730,6 +1964,8 @@ export const gpsApi = {
   },
 
   async getLocations() {
+    const currentUser = getStoredUser();
+    await enforceAccessOrThrow(currentUser, "gps:monitor");
     return requestWithFallback("/gps/locations", { method: "GET" }, async () => {
       const cfg = await readDecryptedSettings();
       const rawLocations = readStore("guru_locations", []);

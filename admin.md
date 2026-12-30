@@ -63,7 +63,21 @@ Agar header `#173528` tetap ringkas dan tidak penuh sesak:
 ### 1. Autentikasi (`/login`)
 
 * Kartu formulir terpusat di atas latar `brand-surface` (`#F2F5ED`) dengan logo SIKECE dan identitas **MA Sirnamiskin**.
-* Input Username/NIP dan Password dengan tombol *show/hide password*, penguncian tombol submit saat proses login berlangsung, pesan validasi error yang jelas, serta tautan *"Lupa kata sandi?"* yang membuka modal informasi kontak pemulihan akun.
+* Input **Username, Email, atau NIP** dan **Kata Sandi** dengan tombol *show/hide password*, penguncian tombol submit saat proses login berlangsung, pesan validasi error yang jelas, serta tautan *"Lupa kata sandi?"* yang membuka modal informasi kontak pemulihan akun.
+* **Tanpa tombol demo / *quick-fill*** pada halaman login — seluruh pengguna wajib mengetikkan kredensial secara manual untuk masuk.
+
+#### Daftar Akun Pengujian (1 Admin & 2 Guru — Pembagian 4 Kelas dari `sikece-backend/data/classes.json`)
+
+| Aktor | Nama & Jabatan | NIP | Username | Email | Password Awal | Role & Clearance | Kelas yang Diampu (`assignedClasses`) |
+|---|---|---|---|---|---|---|---|
+| **Admin** | Dewi Nurhayati, S.Pd. (Kepala Staf TU & Admin SIKECE) | `198904122015032001` | `admin` | `dewi.nurhayati@masirnamiskin.sch.id` | `admin123` | `Admin` (L3 — Akses Penuh) | Seluruh kelas (`["*"]`) |
+| **Guru 1** | Ust. Hendra Wijaya, S.Si. (Wali Kelas XI-IPA & Pengampu X-A) | `198702152014021002` | `guru1` | `hendra.wijaya@masirnamiskin.sch.id` | `guru123` | `Guru` (L1 — Scoped ABAC) | `XI-IPA`, `X-A` |
+| **Guru 2** | Siti Rahmawati, M.Pd. (Wali Kelas XII-IPS & Pengampu X-B) | `199106182018032005` | `guru2` | `siti.rahmawati@masirnamiskin.sch.id` | `guru234` | `Guru` (L1 — Scoped ABAC) | `X-B`, `XII-IPS` |
+
+> **Catatan pengujian lokal & Supabase:**
+> * Jika browser sebelumnya sudah menyimpan cache `localStorage` lama (`sikece_live_v2_users`), hapus key tersebut di DevTools → Application → Local Storage agar akun `guru1` dan `guru2` dimuat ulang.
+> * Jika menggunakan Supabase, jalankan ulang bagian *Seed Users* pada `supabase/schema_and_seed.sql` agar akun `usr-3` (`guru1`) dan `usr-4` (`guru2`) tersinkron di tabel `public.users`.
+> * Pembatasan rute khusus **Admin**: `/monitoring-gps`, `/daftar-murid/import`, `/kelas`, `/pengaturan`, `/security` otomatis disembunyikan dari `Navbar` dan mengembalikan halaman `403 Forbidden` (`/unauthorized`) bagi akun `Guru 1` & `Guru 2`.
 
 ### 2. Dashboard Ringkasan (`/dashboard`)
 
@@ -211,5 +225,3 @@ sikece-dashboard/
 * **Pengaturan & Sistem**: `GET/PUT /api/settings`, `GET/POST/DELETE /api/holidays`, `GET/POST/PUT /api/users`, `GET /api/audit-logs`, `GET /api/health`
 
 *(Catatan environment lokal Windows: jalankan `npm.cmd install` dan `npm.cmd run dev` di PowerShell apabila eksekusi skrip `npm.ps1` diblokir oleh Execution Policy.)*
-
-Cetak biru ini sudah siap dijadikan acuan pengerjaan langsung maupun lampiran teknis dokumentasi proyek. Langkah pertama kita bisa langsung mengeksekusi **fondasi kode inti** (`App.jsx`, `AuthContext.jsx`, `ToastContext.jsx`, `Navbar.jsx` responsif, komponen `ui/`, serta `api.js`)—apakah kamu ingin saya mulai menuliskan kode untuk file-file fondasi tersebut sekarang?

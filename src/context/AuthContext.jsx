@@ -56,7 +56,9 @@ export function AuthProvider({ children }) {
           name: activeUser.name,
           role: activeUser.role,
           position: activeUser.position || activeUser.role,
-          assignedClasses: activeUser.assignedClasses || ["XI-IPA"],
+          assignedClasses: Array.isArray(activeUser.assignedClasses)
+            ? activeUser.assignedClasses
+            : [],
           lat: pos.lat,
           lng: pos.lng,
           accuracy: pos.accuracy,
